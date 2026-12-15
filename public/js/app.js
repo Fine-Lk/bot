@@ -383,20 +383,37 @@
       });
     });
   }
+  function setStatus(id, msg, kind) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = msg;
+    el.style.color = kind === 'ok' ? 'var(--green)' : (kind === 'err' ? 'var(--red)' : 'var(--amber)');
+    el.style.fontWeight = kind ? '600' : '';
+  }
+
   function saveGroups(msg) {
-    if (!db) { $('tgStatus').textContent = 'Firebase not connected.'; return; }
+    try { localStorage.setItem('ictTgGroups', JSON.stringify(tgGroups)); } catch (e) {}
+    if (!db) { setStatus('tgStatus', 'Firebase not connected.', 'err'); return; }
+    setStatus('tgStatus', 'Saving…');
     db.collection('settings').doc('telegram').set({ groups: tgGroups }).then(function () {
-      $('tgStatus').textContent = msg;
+      setStatus('tgStatus', '✅ ' + msg, 'ok');
+      $('sumTgGroups').textContent = tgGroups.length ? '✅ ' + tgGroups.length + ' saved' : 'None added';
       renderGroups();
-    }).catch(function (e) { $('tgStatus').textContent = 'Save failed: ' + e.message; });
+    }).catch(function (e) { setStatus('tgStatus', '❌ Save failed: ' + e.message, 'err'); });
   }
   function loadGroups() {
-    if (!db) { $('tgList').innerHTML = '<li class="muted">Firebase not connected.</li>'; return; }
+    if (!db) {
+      $('tgList').innerHTML = '<li class="muted">Firebase not connected.</li>';
+      $('sumTgGroups').textContent = '❌ Offline';
+      return;
+    }
     db.collection('settings').doc('telegram').get().then(function (doc) {
       tgGroups = doc.exists ? (doc.data().groups || []) : [];
+      $('sumTgGroups').textContent = tgGroups.length ? '✅ ' + tgGroups.length + ' saved' : 'None added';
       renderGroups();
-    }).catch(function () {
-      $('tgList').innerHTML = '<li class="muted">Create the Firestore database first.</li>';
+    }).catch(function (e) {
+      $('tgList').innerHTML = '<li class="muted" style="color:var(--red)">Load failed: ' + esc(e.message) + '</li>';
+      $('sumTgGroups').textContent = '❌ Error';
     });
   }
   $('tgAdd').addEventListener('click', function () {
@@ -538,56 +555,82 @@
         updatedAt: new Date().toISOString()
       }, { merge: true }));
     }
+    setStatus('aiStatus', 'Saving to Firebase…');
     Promise.all(writes).then(function () {
       localStorage.setItem('ictAiSettings', JSON.stringify(s));
-      $('aiStatus').textContent = 'Saved: ' + s.provider + ' / ' + s.model +
-        (key ? ' (API key saved — click Show to view).' : ' (model updated).');
-    }).catch(function (e) { $('aiStatus').textContent = 'Save failed: ' + e.message; });
+      $('sumAiModel').textContent = '✅ ' + s.provider + ' / ' + s.model;
+      if (key) $('sumAiKey').textContent = '✅ Saved (••••' + key.slice(-4) + ')';
+      setStatus('aiStatus', '✅ Saved: ' + s.provider + ' / ' + s.model +
+        (key ? ' (API key saved — click Show to view).' : ' (model updated).'), 'ok');
+    }).catch(function (e) { setStatus('aiStatus', '❌ Save failed: ' + e.message, 'err'); });
   });
 
   function loadAiSettings() {
-    if (!db) return;
+    if (!db) {
+      $('sumAiModel').textContent = '❌ Offline';
+      $('sumAiKey').textContent = '❌ Offline';
+      return;
+    }
     db.collection('settings').doc('aiStatus').get().then(function (doc) {
-      if (!doc.exists) return;
+      if (!doc.exists) {
+        $('sumAiModel').textContent = 'Not configured';
+        return;
+      }
       var s = doc.data();
       $('aiProvider').value = s.provider || 'gemini';
       $('aiBaseUrl').value = s.baseURL || '';
       populateModels(s.models || [], s.model);
-      $('aiStatus').textContent = 'Saved: ' + s.provider + ' / ' + s.model +
-        (s.hasKey ? ' · API key loaded' : ' · no API key yet');
-    }).catch(function () {});
+      $('sumAiModel').textContent = s.model ? '✅ ' + s.provider + ' / ' + s.model : 'Not selected';
+      setStatus('aiStatus', '✅ Loaded: ' + s.provider + ' / ' + s.model, 'ok');
+    }).catch(function (e) {
+      $('sumAiModel').textContent = '❌ Error';
+      setStatus('aiStatus', '❌ Load failed: ' + e.message, 'err');
+    });
     db.collection('settings').doc('ai').get().then(function (doc) {
-      if (!doc.exists) return;
+      if (!doc.exists || !doc.data().apiKey) {
+        $('sumAiKey').textContent = 'Not saved';
+        return;
+      }
       var d = doc.data();
-      if (d.apiKey) $('aiKey').value = d.apiKey;
+      $('aiKey').value = d.apiKey;
       if (d.provider) $('aiProvider').value = d.provider;
       if (d.baseURL !== undefined) $('aiBaseUrl').value = d.baseURL;
-    }).catch(function () {});
+      $('sumAiKey').textContent = '✅ Saved (••••' + d.apiKey.slice(-4) + ')';
+    }).catch(function (e) {
+      $('sumAiKey').textContent = '❌ Error';
+    });
   }
 
   function loadTelegramSecret() {
-    if (!db) return;
+    if (!db) { $('sumTgToken').textContent = '❌ Offline'; return; }
     db.collection('settings').doc('telegramSecret').get().then(function (doc) {
-      if (!doc.exists) return;
-      var d = doc.data();
-      if (d.token) {
-        lastTgTokenMem = d.token;
-        $('tgToken').value = d.token;
-        $('tgTokenStatus').textContent = 'Saved bot token loaded (click Show to view).';
+      if (!doc.exists || !doc.data().token) {
+        $('sumTgToken').textContent = 'Not saved';
+        return;
       }
-    }).catch(function () {});
+      var d = doc.data();
+      lastTgTokenMem = d.token;
+      $('tgToken').value = d.token;
+      $('sumTgToken').textContent = '✅ Saved (••••' + d.token.slice(-4) + ')';
+      setStatus('tgTokenStatus', '✅ Saved bot token loaded (click Show to view).', 'ok');
+    }).catch(function (e) {
+      $('sumTgToken').textContent = '❌ Error';
+      setStatus('tgTokenStatus', '❌ Load failed: ' + e.message, 'err');
+    });
   }
 
   $('tgTokenSave').addEventListener('click', function () {
     var token = $('tgToken').value.trim();
-    if (!token) { $('tgTokenStatus').textContent = 'Paste the bot token first.'; return; }
+    if (!token) { setStatus('tgTokenStatus', 'Paste the bot token first.', 'err'); return; }
     lastTgTokenMem = token;
-    if (!db) { $('tgTokenStatus').textContent = 'Firebase not connected.'; return; }
+    if (!db) { setStatus('tgTokenStatus', 'Firebase not connected.', 'err'); return; }
+    setStatus('tgTokenStatus', 'Saving bot token…');
     db.collection('settings').doc('telegramSecret').set({
       token: token, updatedAt: new Date().toISOString()
     }).then(function () {
-      $('tgTokenStatus').textContent = 'Bot token saved. Use Show to view or Generate QR below.';
-    }).catch(function (e) { $('tgTokenStatus').textContent = 'Save failed: ' + e.message; });
+      $('sumTgToken').textContent = '✅ Saved (••••' + token.slice(-4) + ')';
+      setStatus('tgTokenStatus', '✅ Bot token saved! Use Show to view or Generate QR below.', 'ok');
+    }).catch(function (e) { setStatus('tgTokenStatus', '❌ Save failed: ' + e.message, 'err'); });
   });
 
   $('tgQrBtn').addEventListener('click', function () {

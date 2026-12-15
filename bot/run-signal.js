@@ -54,7 +54,8 @@ async function runOnce(env, kv) {
   // 1) News auto-capture + AI analysis. High/Very High impact pause entries.
   let headlines = [];
   try {
-    headlines = await news.fetchNews(90);
+    headlines = await news.fetchNews(180);
+    let normalSent = 0;
     for (const item of headlines) {
       if (state.seenNews.includes(item.id)) continue;
       state.seenNews.push(item.id);
@@ -68,6 +69,10 @@ async function runOnce(env, kv) {
         state.newsPauseUntil = new Date(now.getTime() + delay * 60000).toISOString();
         await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
         say(item.impactLevel.toUpperCase() + ' NEWS (' + delay + 'm pause): ' + item.title);
+      } else if (item.impactLevel === 'Normal' && normalSent < 1) {
+        normalSent++;
+        await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
+        say('NORMAL NEWS sent: ' + item.title);
       }
     }
     state.seenNews = state.seenNews.slice(-300);
@@ -142,6 +147,13 @@ async function runOnce(env, kv) {
     say('Max daily signals reached (' + dailyCount + '/' + maxDaily + ') — waiting for tomorrow.');
   } else {
     const universe = await market.cryptoBubblesUniverse(universeLimit);
+    state.bubbleCoins = universe.slice(0, 16).map(c => ({
+      symbol: c.symbol, display: c.display, price: c.price,
+      min15: c.bubblePerf ? c.bubblePerf.min15 : 0,
+      hour: c.bubblePerf ? c.bubblePerf.hour : 0,
+      source: c.source || 'cryptobubbles'
+    }));
+    state.bubbleUpdatedAt = now.toISOString();
     say('Scanning ' + universe.length + ' CryptoBubbles USDT.P perpetuals (SCALP 5m/15m + DAY TRADE 15m/1h), threshold ' +
       adaptation.threshold + ', open trades ' + openCount + ', daily ' + dailyCount + '/' + maxDaily);
     const btcCache = {};
@@ -215,16 +227,6 @@ async function runOnce(env, kv) {
     opened++;
     await telegram.broadcast(destinations, 'signal',
       telegram.entryMessage(r, verdict), token);
-    await store.saveSignal({
-      symbol: r.symbol, display: market.displaySymbol(r.symbol),
-      tradeType: r.tradeType || 'SCALP',
-      status: r.status, direction: r.direction, score: r.score, grade: r.grade,
-      entry: r.entry, entryZone: r.entryZone, stopLoss: r.stopLoss,
-      takeProfits: r.takeProfits, rr: r.rr, leverage: r.leverage,
-      manipulation: r.manipulation, confirmations: r.confirmations,
-      killZone: r.killZone.active, ai: verdict, tradeId: trade.id,
-      source: store.kind, createdAt: now.toISOString()
-    }).catch(e => say('Save signal failed: ' + e.message));
     say('SIGNAL ' + r.direction + ' ' + market.displaySymbol(r.symbol) +
       ' score ' + r.score + ' x' + r.leverage + ' -> virtual trade opened');
   }

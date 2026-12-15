@@ -8,6 +8,9 @@
   var BUBBLES_URL = 'https://cryptobubbles.net/backend/data/bubbles1000.usd.json';
   var CORRELATED = { BTCUSDT: 'ETHUSDT' };
   var db = null, auth = null, lastCandles = null, lastResult = null, started = false;
+  var lastHtfCandles = null, lastDailyCandles = null, lastCorrCandles = null;
+  var cloudBubbleCoins = [];
+  var liveWs = null, liveWsKey = '', lastLiveAnalyzeAt = 0;
   var qrSessionCode = null, lastTgTokenMem = '';
   var nextChartAt = 0, nextWatchAt = 0;
 
@@ -51,7 +54,7 @@
   var HTF_MAP = { '5m': '15m', '15m': '1h', '1h': '4h' };
   var MODE_MAP = { '5m': 'SCALP', '15m': 'DAY TRADE', '1h': 'DAY / SWING' };
 
-  function analyzeSymbol(symbol, interval) {
+  function analyzeSymbol(symbol, interval, saveContext) {
     var htf = HTF_MAP[interval] || '15m';
     return Promise.all([
       fetchKlines(symbol, interval, 200),
@@ -59,6 +62,11 @@
       fetchKlines(symbol, '1d', 30).catch(function () { return null; }),
       fetchKlines(CORRELATED[symbol] || 'BTCUSDT', interval, 200).catch(function () { return null; })
     ]).then(function (data) {
+      if (saveContext) {
+        lastHtfCandles = data[1];
+        lastDailyCandles = data[2];
+        lastCorrCandles = symbol === 'BTCUSDT' ? null : data[3];
+      }
       var res = ICTEngine.analyze({
         symbol: symbol, candles: data[0], htfCandles: data[1],
         dailyCandles: data[2],
@@ -67,6 +75,42 @@
       res.tradeType = MODE_MAP[interval] || 'SCALP';
       return { candles: data[0], result: res };
     });
+  }
+
+  function connectLiveCandle(symbol, interval) {
+    var key = symbol.toLowerCase() + '@kline_' + interval;
+    if (liveWs && liveWsKey === key && liveWs.readyState <= 1) return;
+    if (liveWs) { try { liveWs.close(); } catch (e) {} }
+    liveWsKey = key;
+    try {
+      liveWs = new WebSocket('wss://fstream.binance.com/ws/' + key);
+      liveWs.onmessage = function (ev) {
+        if (!lastCandles || !lastCandles.length) return;
+        var msg = JSON.parse(ev.data);
+        var k = msg && msg.k;
+        if (!k) return;
+        var bar = { time: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
+        var last = lastCandles[lastCandles.length - 1];
+        if (last && last.time === bar.time) lastCandles[lastCandles.length - 1] = bar;
+        else if (!last || bar.time > last.time) {
+          lastCandles.push(bar);
+          if (lastCandles.length > 220) lastCandles.shift();
+        }
+        drawChart();
+        var nowMs = Date.now();
+        if (nowMs - lastLiveAnalyzeAt >= 2000) {
+          lastLiveAnalyzeAt = nowMs;
+          var res = ICTEngine.analyze({
+            symbol: symbol, candles: lastCandles, htfCandles: lastHtfCandles,
+            dailyCandles: lastDailyCandles, correlatedCandles: lastCorrCandles, now: new Date()
+          });
+          res.tradeType = MODE_MAP[interval] || 'SCALP';
+          lastResult = res;
+          render(res);
+          recordSignal(res);
+        }
+      };
+    } catch (e) {}
   }
 
   function fmt(n) {
@@ -156,6 +200,28 @@
         '<span class="muted">' + new Date(s.time).toLocaleString() + '</span></li>';
     }).join('');
   }
+  function sendLiveTelegram(r) {
+    var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
+    if (!token || !tgGroups || !tgGroups.length) return;
+    var tgKey = r.symbol + '|' + r.status + '|' + r.direction + '|' + r.entry + '|' + new Date().toISOString().slice(0, 13);
+    var sentMap = {};
+    try { sentMap = JSON.parse(localStorage.getItem('ictSentTg') || '{}'); } catch (e) {}
+    if (sentMap[tgKey]) return;
+    sentMap[tgKey] = 1;
+    localStorage.setItem('ictSentTg', JSON.stringify(sentMap));
+    var symDisp = r.symbol.replace(/USDT$/, '') + '/USDT.P';
+    var text = r.status === 'SETUP_FORMING'
+      ? '⏳ PRE-SIGNAL ALERT (~5 MIN BEFORE ENTRY)\n\n' + symDisp + ' — ' + r.direction + ' (' + (r.tradeType || 'SCALP') + ')\nCURRENT PRICE: ' + fmt(r.price) + '\nWATCH ZONE: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)) + '\nPLANNED SL: ' + fmt(r.stopLoss) + ' · TP1: ' + fmt(r.takeProfits[0]) + '\nSCORE: ' + r.score + '/100 (' + r.grade + ') · LEVERAGE: x' + (r.leverage || 10)
+      : '🚨 SIGNAL INCOMING ...\n\n' + (r.direction === 'LONG' ? '🟢 LONG ENTRY' : '🔴 SHORT ENTRY') + ' (' + (r.tradeType || 'SCALP') + ')\n' + symDisp + '\n' + r.direction + '\nENTRY PRICE: ' + fmt(r.entry) + '\nSTOP LOSS: ' + fmt(r.stopLoss) + '\nTP 1: ' + fmt(r.takeProfits[0]) + '\nTP 2: ' + fmt(r.takeProfits[1]) + '\n\nLEVERAGE: x' + (r.leverage || 10) + ' (isolated)\nSCORE: ' + r.score + '/100 (' + r.grade + ') · RR 1:' + r.rr;
+    tgGroups.forEach(function (g) {
+      if (g.enabled === false || g.signals === false || !g.chatId) return;
+      fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/sendMessage', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: g.chatId, text: text })
+      }).catch(function () {});
+    });
+  }
+
   function recordSignal(r) {
     if (r.status !== 'SIGNAL' && r.status !== 'SETUP_FORMING') return;
     var key = r.symbol + '|' + r.status + '|' + r.direction + '|' + r.entry + '|' +
@@ -170,15 +236,7 @@
              grade: r.grade, entry: r.entry, stopLoss: r.stopLoss, takeProfits: r.takeProfits, time: r.time });
     localStorage.setItem('ictJournal', JSON.stringify(j.slice(-200)));
     renderJournal();
-    if (db) {
-      db.collection('signals').add({
-        symbol: r.symbol, status: r.status, direction: r.direction, score: r.score, grade: r.grade,
-        entry: r.entry, entryZone: r.entryZone, stopLoss: r.stopLoss, takeProfits: r.takeProfits,
-        rr: r.rr, manipulation: r.manipulation, confirmations: r.confirmations,
-        killZone: r.killZone.active, source: 'dashboard',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp()
-      }).catch(function (e) { console.warn('Firestore save failed:', e.message); });
-    }
+    sendLiveTelegram(r);
     if (window.Notification && Notification.permission === 'granted') {
       new Notification('ICT ' + r.status + ' ' + r.direction + ' ' + r.symbol, {
         body: 'Score ' + r.score + ' (' + r.grade + ') · Entry ' + fmt(r.entry) +
@@ -224,11 +282,12 @@
     nextChartAt = Date.now() + 60000;
     var symbol = $('symbol').value, interval = $('interval').value;
     $('updated').textContent = 'Scanning…';
-    analyzeSymbol(symbol, interval).then(function (out) {
+    analyzeSymbol(symbol, interval, true).then(function (out) {
       lastCandles = out.candles; lastResult = out.result;
       render(out.result);
       drawChart();
       recordSignal(out.result);
+      connectLiveCandle(symbol, interval);
     }).catch(function (e) {
       $('updated').textContent = 'Data error: ' + e.message + ' (check connection, then Scan again)';
     });
@@ -242,7 +301,7 @@
   }
 
   function scanWatchlist() {
-    nextWatchAt = Date.now() + 300000;
+    nextWatchAt = Date.now() + 60000;
     var interval = $('interval').value;
     var modeLabel = MODE_MAP[interval] || 'SCALP';
     var logs = ['[' + new Date().toLocaleTimeString() + '] 1) Fetching CryptoBubbles live coins + Binance USDT.P perpetuals (' + modeLabel + ')…'];
@@ -278,12 +337,17 @@
         picked.sort(function (a, b) { return (b.mom - a.mom) || (b.vol - a.vol); });
         picked = picked.slice(0, 12);
       }
+      if (!picked.length && cloudBubbleCoins && cloudBubbleCoins.length) {
+        picked = cloudBubbleCoins.slice(0, 12).map(function (c) {
+          return { sym: c.symbol, mom: Math.abs(c.min15 || 0), vol: 0, min15: c.min15 || 0, hour: c.hour || 0, src: 'CryptoBubbles (Cloud)' };
+        });
+      }
       if (!picked.length) {
         picked = data[2]
-          .filter(function (t) { return valid[t.symbol] && +t.quoteVolume >= 20000000; })
-          .sort(function (a, b) { return +b.quoteVolume - +a.quoteVolume; })
+          .filter(function (t) { return valid[t.symbol] && +t.quoteVolume >= 15000000; })
+          .sort(function (a, b) { return Math.abs(+b.priceChangePercent) - Math.abs(+a.priceChangePercent); })
           .slice(0, 12).map(function (t) {
-            return { sym: t.symbol, mom: 0, vol: +t.quoteVolume, min15: 0, hour: +t.priceChangePercent, src: 'Binance' };
+            return { sym: t.symbol, mom: Math.abs(+t.priceChangePercent), vol: +t.quoteVolume, min15: +t.priceChangePercent, hour: +t.priceChangePercent, src: 'Binance Top Movers' };
           });
       }
       $('bubbleChips').innerHTML = picked.map(function (x) {
@@ -361,6 +425,9 @@
       return;
     }
     db.collection('botState').doc('main').get().then(function (doc) {
+      if (doc.exists && Array.isArray(doc.data().bubbleCoins)) {
+        cloudBubbleCoins = doc.data().bubbleCoins;
+      }
       var trades = doc.exists ? (doc.data().trades || []) : [];
       var open = trades.filter(function (t) { return t.status === 'OPEN' || t.status === 'PENDING'; });
       $('openTrades').innerHTML = open.length ? open.map(function (t) {
@@ -899,7 +966,7 @@
     scanWatchlist();
     tickCountdown();
     setInterval(scan, 60000);
-    setInterval(scanWatchlist, 300000);
+    setInterval(scanWatchlist, 60000);
   }
 
   function doLogin() {

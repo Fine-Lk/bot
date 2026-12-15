@@ -35,7 +35,8 @@ jobs:
           INTERVAL: 5m
           UNIVERSE_LIMIT: '40'
           SCORE_THRESHOLD: '75'
-          MAX_OPEN_TRADES: '5'
+          MAX_OPEN_TRADES: '6'
+          MAX_DAILY_SIGNALS: '6'
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}

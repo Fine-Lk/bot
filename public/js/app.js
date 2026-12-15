@@ -229,8 +229,18 @@
     });
   }
 
+  function logScan(lines) {
+    var el = $('scanLog');
+    if (!el) return;
+    el.textContent = lines.join('\n');
+    el.scrollTop = el.scrollHeight;
+  }
+
   function scanWatchlist() {
     var interval = $('interval').value;
+    var modeLabel = MODE_MAP[interval] || 'SCALP';
+    var logs = ['[' + new Date().toLocaleTimeString() + '] 1) Fetching CryptoBubbles live coins + Binance USDT.P perpetuals (' + modeLabel + ')…'];
+    logScan(logs);
     Promise.all([
       fetch(BUBBLES_URL).then(function (r) { return r.json(); }).catch(function () { return null; }),
       fetch(FAPI + '/fapi/v1/exchangeInfo').then(function (r) { return r.json(); }),
@@ -243,10 +253,10 @@
         }
       });
       data[2].forEach(function (t) { tickerMap[t.symbol] = t; });
-      var top = [];
+      var picked = [];
       var rows = Array.isArray(bubblesRaw) ? bubblesRaw : (bubblesRaw && bubblesRaw.value) || [];
       if (rows.length) {
-        var seen = {}, picked = [];
+        var seen = {};
         rows.forEach(function (c) {
           if (!c || c.stable || !c.symbols || !c.symbols.binance) return;
           if (c.symbols.binance.slice(-5) !== '_USDT') return;
@@ -257,21 +267,55 @@
           seen[sym] = true;
           var p = c.performance || {};
           var mom = Math.abs(p.min15 || 0) * 2 + Math.abs(p.hour || 0) + Math.abs(p.min5 || 0);
-          picked.push({ sym: sym, mom: mom, vol: +t.quoteVolume });
+          picked.push({ sym: sym, mom: mom, vol: +t.quoteVolume, min15: p.min15 || 0, hour: p.hour || 0, src: 'CryptoBubbles' });
         });
         picked.sort(function (a, b) { return (b.mom - a.mom) || (b.vol - a.vol); });
-        top = picked.slice(0, 12).map(function (x) { return x.sym; });
+        picked = picked.slice(0, 12);
       }
-      if (!top.length) {
-        top = data[2]
+      if (!picked.length) {
+        picked = data[2]
           .filter(function (t) { return valid[t.symbol] && +t.quoteVolume >= 20000000; })
           .sort(function (a, b) { return +b.quoteVolume - +a.quoteVolume; })
-          .slice(0, 12).map(function (t) { return t.symbol; });
+          .slice(0, 12).map(function (t) {
+            return { sym: t.symbol, mom: 0, vol: +t.quoteVolume, min15: 0, hour: +t.priceChangePercent, src: 'Binance' };
+          });
       }
-      return Promise.all(top.map(function (sym) {
-        return analyzeSymbol(sym, interval)
-          .then(function (out) { return out.result; })
-          .catch(function () { return null; });
+      $('bubbleChips').innerHTML = picked.map(function (x) {
+        var chg = (x.min15 >= 0 ? '+' : '') + Number(x.min15).toFixed(2) + '% (15m)';
+        return '<button class="btn" style="padding:5px 10px;font-size:12px" data-pick="' + esc(x.sym) + '">' +
+          esc(x.sym.replace(/USDT$/, '')) + '/USDT.P · ' + chg + '</button>';
+      }).join('');
+      document.querySelectorAll('#bubbleChips [data-pick]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var sel = $('symbol');
+          if (!sel.querySelector('option[value="' + btn.dataset.pick + '"]')) {
+            var o = document.createElement('option');
+            o.value = btn.dataset.pick;
+            o.textContent = btn.dataset.pick.replace(/USDT$/, '') + '/USDT.P';
+            sel.appendChild(o);
+          }
+          sel.value = btn.dataset.pick;
+          scan();
+        });
+      });
+      logs.push('2) Picked ' + picked.length + ' active coins from ' + picked[0].src + ': ' +
+        picked.map(function (x) { return x.sym.replace(/USDT$/, ''); }).join(', '));
+      logs.push('3) Running ICT Manipulation Engine (' + interval + ' / ' + (HTF_MAP[interval] || '15m') + ' HTF)…');
+      logScan(logs);
+      return Promise.all(picked.map(function (item) {
+        return analyzeSymbol(item.sym, interval).then(function (out) {
+          var r = out.result;
+          var manip = r.manipulation ? r.manipulation.type : 'no sweep';
+          logs.push('   • ' + item.sym.replace(/USDT$/, '') + '/USDT.P [' + modeLabel + '] → ' +
+            r.status + ' | score ' + r.score + ' (' + r.grade + ') | ' + manip +
+            (r.direction ? ' | ' + r.direction + ' x' + (r.leverage || '-') : ''));
+          logScan(logs);
+          return r;
+        }).catch(function (e) {
+          logs.push('   • ' + item.sym + ' → error: ' + e.message);
+          logScan(logs);
+          return null;
+        });
       }));
     }).then(function (results) {
       $('watchlist').innerHTML = results.filter(Boolean).map(function (r) {

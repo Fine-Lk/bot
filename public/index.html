@@ -341,35 +341,41 @@
         </div>
         <ul id="tgList" style="margin-top:14px"><li class="muted">Loading groups from Firestore…</li></ul>
         <div style="display:grid;gap:10px;margin-top:18px;border-top:1px solid var(--border);padding-top:16px">
-          <label class="muted"><b>Telegram bot token</b> — enter it here in the website, not in code.
-          It is saved write-only: nobody can read it back from the web.</label>
-          <input id="tgToken" type="password" placeholder="Bot token from @BotFather" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
-          <button class="btn primary" id="tgTokenSave">Save bot token in website</button>
+          <label class="muted"><b>Telegram bot token</b> — saved securely in Firestore for your signed-in account. You can view, edit, or replace it anytime.</label>
+          <div style="display:flex;gap:8px">
+            <input id="tgToken" type="password" placeholder="Bot token from @BotFather" style="flex:1;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+            <button class="btn" id="tgTokenToggle" type="button">Show</button>
+          </div>
+          <button class="btn primary" id="tgTokenSave">Save / Update Bot Token</button>
           <span class="muted" id="tgTokenStatus"></span>
         </div>
         <div style="display:grid;gap:10px;margin-top:18px;border-top:1px solid var(--border);padding-top:16px">
-          <label class="muted"><b>Telegram QR Access</b> — scan with Telegram on your phone to link a chat or add the bot to a group, then verify.</label>
+          <label class="muted"><b>Telegram QR Access (Telegram Web / Mobile)</b> — scan with Telegram or open via Telegram Web, choose your Channel/Group, then click <b>Detect Channels</b> to pick it.</label>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <select id="tgQrMode" style="flex:1;min-width:140px">
-              <option value="chat">Link Private Chat (DM)</option>
+            <select id="tgQrMode" style="flex:1;min-width:150px">
+              <option value="channel">Add Bot to Channel (Admin)</option>
               <option value="group">Add Bot to Group</option>
+              <option value="chat">Link Private Chat (DM)</option>
             </select>
-            <button class="btn" id="tgQrBtn">Generate QR</button>
-            <button class="btn primary" id="tgQrVerify">Verify Scan</button>
+            <button class="btn" id="tgQrBtn" type="button">Generate QR</button>
+            <button class="btn primary" id="tgQrVerify" type="button">Detect Channels</button>
           </div>
           <div id="tgQrWrap" style="display:none;text-align:center">
             <div id="tgQrBox" class="qr-box"></div>
             <div class="muted" id="tgQrHint" style="font-size:12px"></div>
+            <div style="margin-top:6px"><a id="tgWebLink" href="https://web.telegram.org/" target="_blank" rel="noopener" style="color:var(--accent2);font-size:13px">Open Telegram Web ↗</a></div>
+          </div>
+          <div id="tgDetectedWrap" style="display:none;gap:8px">
+            <select id="tgDetectedSelect"></select>
+            <button class="btn" id="tgUseDetected" type="button">Use Selected Channel/Group</button>
           </div>
           <span class="muted" id="tgQrStatus"></span>
         </div>
       </div>
       <div class="card">
         <h2>AI model (approve / veto layer)</h2>
-        <p class="muted">Choose the provider, paste the key, import the model list, pick the model.
-        The chosen model reviews every engine signal and can veto it — it can never invent an entry.
-        <b>Enter the key here in the website — not in code.</b> Saving stores it write-only in
-        Firestore: nobody can read it back from the web, only the runner uses it.</p>
+        <p class="muted">Choose the provider, paste or view/edit your API key, import models (or paste OpenCode JSON config), and switch models anytime.
+        Only your signed-in account can view/edit the key in Settings.</p>
         <div style="display:grid;gap:10px;margin-top:14px">
           <select id="aiProvider">
             <option value="gemini">Google AI Studio (Gemini)</option>
@@ -377,10 +383,17 @@
             <option value="openai">OpenAI-compatible provider</option>
           </select>
           <input id="aiBaseUrl" placeholder="Base URL (provider only, e.g. https://api.mwapi.dev/v1)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
-          <input id="aiKey" type="password" placeholder="API key (saved write-only from this website)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
-          <button class="btn" id="aiImport">Import models with this key</button>
-          <select id="aiModel"><option value="">— import models first —</option></select>
-          <button class="btn primary" id="aiSave">Save API key + model in website</button>
+          <div style="display:flex;gap:8px">
+            <input id="aiKey" type="password" placeholder="API key (paste key or view saved key)" style="flex:1;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+            <button class="btn" id="aiKeyToggle" type="button">Show</button>
+          </div>
+          <textarea id="aiJsonImport" rows="2" placeholder="Optional: paste OpenCode / Anthropic provider JSON here to auto-import URL, key &amp; models" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12px;resize:vertical"></textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" id="aiJsonBtn" type="button" style="flex:1">Import from JSON</button>
+            <button class="btn" id="aiImport" type="button" style="flex:1">Import models with API key</button>
+          </div>
+          <select id="aiModel"><option value="">— import or pick a model —</option></select>
+          <button class="btn primary" id="aiSave" type="button">Save / Update API Key &amp; Model</button>
           <span class="muted" id="aiStatus"></span>
         </div>
       </div>

@@ -391,7 +391,32 @@
     saveGroups('Group added. A test message arrives on the next runner cycle.');
   });
 
-  // ---------- Settings: AI provider / key / model import ----------
+  // ---------- Settings: AI provider / key / model import & view/edit ----------
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function populateModels(models, selected) {
+    var list = (models || []).filter(Boolean);
+    if (selected && list.indexOf(selected) < 0) list.unshift(selected);
+    $('aiModel').innerHTML = list.length
+      ? list.map(function (m) {
+          return '<option value="' + esc(m) + '"' + (m === selected ? ' selected' : '') + '>' + esc(m) + '</option>';
+        }).join('')
+      : '<option value="">— import or pick a model —</option>';
+  }
+  function bindToggle(btnId, inputId) {
+    $(btnId).addEventListener('click', function () {
+      var el = $(inputId);
+      var show = el.type === 'password';
+      el.type = show ? 'text' : 'password';
+      $(btnId).textContent = show ? 'Hide' : 'Show';
+    });
+  }
+  bindToggle('aiKeyToggle', 'aiKey');
+  bindToggle('tgTokenToggle', 'tgToken');
+
   function aiSettings() {
     try { return JSON.parse(localStorage.getItem('ictAiSettings') || '{}'); } catch (e) { return {}; }
   }
@@ -399,13 +424,37 @@
     var s = aiSettings();
     if (s.provider) $('aiProvider').value = s.provider;
     if (s.baseURL) $('aiBaseUrl').value = s.baseURL;
-    if (s.model) $('aiModel').innerHTML = '<option>' + s.model + '</option>';
+    if (s.models || s.model) populateModels(s.models || [], s.model);
     if (s.model) $('aiStatus').textContent = 'Saved model: ' + s.model + ' (' + s.provider + ').';
   })();
+
+  $('aiJsonBtn').addEventListener('click', function () {
+    var raw = $('aiJsonImport').value.trim();
+    if (!raw) { $('aiStatus').textContent = 'Paste the JSON config first.'; return; }
+    try {
+      var cfg = JSON.parse(raw);
+      var provs = cfg.provider || cfg;
+      var provName = Object.keys(provs)[0];
+      var p = provs[provName];
+      if (!p || !p.models) throw new Error('No provider.models found in JSON');
+      $('aiProvider').value = provName === 'anthropic' || provName === 'openai' || provName === 'gemini'
+        ? provName : 'anthropic';
+      if (p.options && p.options.baseURL) $('aiBaseUrl').value = p.options.baseURL;
+      if (p.options && p.options.apiKey && p.options.apiKey.indexOf('***') < 0) {
+        $('aiKey').value = p.options.apiKey;
+      }
+      var models = Object.keys(p.models);
+      populateModels(models, models[0]);
+      $('aiStatus').textContent = 'Imported ' + models.length + ' models from JSON (' + provName + '). Verify API key & click Save.';
+    } catch (e) {
+      $('aiStatus').textContent = 'JSON parse failed: ' + e.message;
+    }
+  });
+
   $('aiImport').addEventListener('click', function () {
     var provider = $('aiProvider').value, key = $('aiKey').value.trim();
     var base = $('aiBaseUrl').value.trim().replace(/\/$/, '');
-    if (!key) { $('aiStatus').textContent = 'Paste the API key first.'; return; }
+    if (!key) { $('aiStatus').textContent = 'Paste or load an API key first.'; return; }
     $('aiStatus').textContent = 'Importing models…';
     var req;
     if (provider === 'gemini') {
@@ -431,57 +480,84 @@
       });
     }
     req.then(function (models) {
-      $('aiModel').innerHTML = models.map(function (m) {
-        return '<option>' + m + '</option>';
-      }).join('');
-      $('aiStatus').textContent = models.length + ' models imported. Choose one and Save.';
+      var prev = $('aiModel').value;
+      populateModels(models, prev && models.indexOf(prev) >= 0 ? prev : models[0]);
+      $('aiStatus').textContent = models.length + ' models imported. Choose any model and click Save.';
     }).catch(function (e) {
       $('aiStatus').textContent = 'Import failed: ' + e.message +
-        ' (check key/base URL; some providers block browser calls — then type the model in GitHub Secrets AI_MODEL).';
+        ' (check key/base URL, or use Import from JSON above).';
     });
   });
+
   $('aiSave').addEventListener('click', function () {
+    var models = Array.prototype.slice.call($('aiModel').options)
+      .map(function (o) { return o.value; }).filter(Boolean);
     var s = {
       provider: $('aiProvider').value,
       baseURL: $('aiBaseUrl').value.trim(),
-      model: $('aiModel').value
+      model: $('aiModel').value,
+      models: models
     };
     var key = $('aiKey').value.trim();
     if (!s.model) { $('aiStatus').textContent = 'Import and choose a model first.'; return; }
     if (!db) { $('aiStatus').textContent = 'Firebase not connected.'; return; }
     var writes = [
       db.collection('settings').doc('aiStatus').set({
-        provider: s.provider, model: s.model, baseURL: s.baseURL,
+        provider: s.provider, model: s.model, models: models, baseURL: s.baseURL,
         hasKey: !!key, updatedAt: new Date().toISOString()
       })
     ];
     if (key) {
-      // Write-only secret doc: rules forbid reading it back from the web.
       writes.push(db.collection('settings').doc('ai').set({
         provider: s.provider, baseURL: s.baseURL, model: s.model,
         apiKey: key, updatedAt: new Date().toISOString()
       }));
+    } else {
+      writes.push(db.collection('settings').doc('ai').set({
+        provider: s.provider, baseURL: s.baseURL, model: s.model,
+        updatedAt: new Date().toISOString()
+      }, { merge: true }));
     }
     Promise.all(writes).then(function () {
       localStorage.setItem('ictAiSettings', JSON.stringify(s));
-      $('aiKey').value = '';
-      $('aiStatus').textContent = 'Saved in website: ' + s.provider + ' / ' + s.model +
-        (key ? ' with API key (write-only). The runner uses it from the next cycle.'
-             : ' (no new key typed — previous key kept).');
+      $('aiStatus').textContent = 'Saved: ' + s.provider + ' / ' + s.model +
+        (key ? ' (API key saved — click Show to view).' : ' (model updated).');
     }).catch(function (e) { $('aiStatus').textContent = 'Save failed: ' + e.message; });
   });
-  (function loadAiStatus() {
+
+  function loadAiSettings() {
     if (!db) return;
     db.collection('settings').doc('aiStatus').get().then(function (doc) {
       if (!doc.exists) return;
       var s = doc.data();
       $('aiProvider').value = s.provider || 'gemini';
       $('aiBaseUrl').value = s.baseURL || '';
-      if (s.model) $('aiModel').innerHTML = '<option>' + s.model + '</option>';
-      $('aiStatus').textContent = 'Saved in website: ' + s.provider + ' / ' + s.model +
-        (s.hasKey ? ' · API key saved (hidden)' : ' · no API key yet');
+      populateModels(s.models || [], s.model);
+      $('aiStatus').textContent = 'Saved: ' + s.provider + ' / ' + s.model +
+        (s.hasKey ? ' · API key loaded' : ' · no API key yet');
     }).catch(function () {});
-  })();
+    db.collection('settings').doc('ai').get().then(function (doc) {
+      if (!doc.exists) return;
+      var d = doc.data();
+      if (d.apiKey) $('aiKey').value = d.apiKey;
+      if (d.provider) $('aiProvider').value = d.provider;
+      if (d.baseURL !== undefined) $('aiBaseUrl').value = d.baseURL;
+    }).catch(function () {});
+  }
+
+  function loadTelegramSecret() {
+    if (!db) return;
+    db.collection('settings').doc('telegramSecret').get().then(function (doc) {
+      if (!doc.exists) return;
+      var d = doc.data();
+      if (d.token) {
+        lastTgTokenMem = d.token;
+        $('tgToken').value = d.token;
+        $('tgTokenStatus').textContent = 'Saved bot token loaded (click Show to view).';
+      }
+    }).catch(function () {});
+  }
+
   $('tgTokenSave').addEventListener('click', function () {
     var token = $('tgToken').value.trim();
     if (!token) { $('tgTokenStatus').textContent = 'Paste the bot token first.'; return; }
@@ -490,16 +566,14 @@
     db.collection('settings').doc('telegramSecret').set({
       token: token, updatedAt: new Date().toISOString()
     }).then(function () {
-      $('tgToken').value = '';
-      $('tgTokenStatus').textContent =
-        'Bot token saved in website (write-only). The runner uses it from the next cycle.';
+      $('tgTokenStatus').textContent = 'Bot token saved. Use Show to view or Generate QR below.';
     }).catch(function (e) { $('tgTokenStatus').textContent = 'Save failed: ' + e.message; });
   });
 
   $('tgQrBtn').addEventListener('click', function () {
     var token = $('tgToken').value.trim() || lastTgTokenMem;
     if (!token) {
-      $('tgQrStatus').textContent = 'Paste your Bot Token above first (in memory) to generate its QR link.';
+      $('tgQrStatus').textContent = 'Enter or save your Bot Token above first.';
       return;
     }
     lastTgTokenMem = token;
@@ -512,8 +586,14 @@
         }
         qrSessionCode = 'link_' + Math.random().toString(36).slice(2, 10);
         var mode = $('tgQrMode').value;
-        var param = mode === 'group' ? 'startgroup' : 'start';
-        var url = 'https://t.me/' + j.result.username + '?' + param + '=' + qrSessionCode;
+        var url;
+        if (mode === 'channel') {
+          url = 'https://t.me/' + j.result.username + '?startchannel&admin=post_messages';
+        } else if (mode === 'group') {
+          url = 'https://t.me/' + j.result.username + '?startgroup=' + qrSessionCode;
+        } else {
+          url = 'https://t.me/' + j.result.username + '?start=' + qrSessionCode;
+        }
         if (window.qrcode) {
           var qr = window.qrcode(0, 'M');
           qr.addData(url);
@@ -522,8 +602,11 @@
         } else {
           $('tgQrBox').innerHTML = '<a href="' + url + '" target="_blank" style="color:#000">' + url + '</a>';
         }
+        $('tgWebLink').href = url;
         $('tgQrWrap').style.display = 'block';
-        $('tgQrHint').textContent = 'Scan with Telegram (@' + j.result.username + '), tap Start / add to group, then click Verify Scan.';
+        $('tgQrHint').textContent = mode === 'channel'
+          ? 'Scan with Telegram or open Telegram Web, choose your Channel & add @' + j.result.username + ' as Admin, then click Detect Channels.'
+          : 'Scan with Telegram (@' + j.result.username + '), tap Start / select group, then click Detect Channels.';
         $('tgQrStatus').textContent = 'QR ready for @' + j.result.username;
       }).catch(function (e) {
         $('tgQrStatus').textContent = 'QR failed: ' + e.message;
@@ -532,36 +615,52 @@
 
   $('tgQrVerify').addEventListener('click', function () {
     var token = $('tgToken').value.trim() || lastTgTokenMem;
-    if (!token || !qrSessionCode) {
-      $('tgQrStatus').textContent = 'Generate QR and scan it on Telegram first.';
+    if (!token) {
+      $('tgQrStatus').textContent = 'Enter or save your Bot Token above first.';
       return;
     }
-    $('tgQrStatus').textContent = 'Checking Telegram updates…';
-    fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/getUpdates?limit=30')
+    lastTgTokenMem = token;
+    $('tgQrStatus').textContent = 'Detecting channels & groups from Telegram…';
+    fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/getUpdates?limit=50')
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j.ok) throw new Error(j.description || 'getUpdates failed');
         var updates = (j.result || []).slice().reverse();
-        var match = null;
-        for (var i = 0; i < updates.length; i++) {
-          var u = updates[i];
-          var msg = u.message || u.channel_post || (u.my_chat_member && u.my_chat_member.chat ? { chat: u.my_chat_member.chat, text: '' } : null);
-          if (!msg || !msg.chat) continue;
-          if ((msg.text && msg.text.indexOf(qrSessionCode) >= 0) || u.my_chat_member) {
-            match = msg.chat;
-            break;
-          }
-        }
-        if (!match) {
-          $('tgQrStatus').textContent = 'No scan detected yet. Open the QR in Telegram, tap Start / select group, then click Verify Scan again.';
+        var seenChats = {}, list = [];
+        updates.forEach(function (u) {
+          var chat = (u.my_chat_member && u.my_chat_member.chat) ||
+                     (u.channel_post && u.channel_post.chat) ||
+                     (u.edited_channel_post && u.edited_channel_post.chat) ||
+                     (u.message && u.message.chat);
+          if (!chat || seenChats[chat.id]) return;
+          seenChats[chat.id] = true;
+          list.push(chat);
+        });
+        if (!list.length) {
+          $('tgDetectedWrap').style.display = 'none';
+          $('tgQrStatus').textContent = 'No channel/group detected yet. Add the bot via QR / Telegram Web (or send a message in the channel), then click Detect Channels again.';
           return;
         }
-        $('tgChatId').value = String(match.id);
-        $('tgName').value = match.title || match.username || match.first_name || 'Telegram Chat';
-        $('tgQrStatus').textContent = 'Linked! Chat ID ' + match.id + ' filled above — click "Add Telegram group" to save.';
+        $('tgDetectedSelect').innerHTML = list.map(function (c) {
+          var label = (c.title || c.username || c.first_name || 'Chat') + ' (' + c.type + ' · ' + c.id + ')';
+          return '<option value="' + esc(c.id) + '" data-name="' + esc(c.title || c.username || c.first_name || c.id) + '">' + esc(label) + '</option>';
+        }).join('');
+        $('tgDetectedWrap').style.display = 'grid';
+        $('tgChatId').value = String(list[0].id);
+        $('tgName').value = list[0].title || list[0].username || list[0].first_name || 'Telegram Channel';
+        $('tgQrStatus').textContent = 'Detected ' + list.length + ' channel(s)/group(s). Pick yours and click "Add Telegram group".';
       }).catch(function (e) {
-        $('tgQrStatus').textContent = 'Verify failed: ' + e.message;
+        $('tgQrStatus').textContent = 'Detect failed: ' + e.message;
       });
+  });
+
+  $('tgUseDetected').addEventListener('click', function () {
+    var sel = $('tgDetectedSelect');
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt) return;
+    $('tgChatId').value = opt.value;
+    $('tgName').value = opt.getAttribute('data-name') || opt.value;
+    $('tgQrStatus').textContent = 'Selected ' + $('tgName').value + ' (' + opt.value + ') — click "Add Telegram group" above to save.';
   });
 
   function startApp() {
@@ -572,6 +671,8 @@
     renderJournal();
     loadPanels();
     loadGroups();
+    loadAiSettings();
+    loadTelegramSecret();
     setInterval(loadPanels, 120000);
     scan();
     scanWatchlist();

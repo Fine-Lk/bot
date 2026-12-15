@@ -15,15 +15,13 @@ service cloud.firestore {
     match /settings/telegram {
       allow read, write: if isAuthed();
     }
-    // API keys entered inside the website: authenticated user can WRITE them,
-    // nobody can READ them back through the web. Only the runner reads them.
+    // API keys entered inside the website: only the authenticated owner can
+    // read/write them to view, edit, or switch models in Settings.
     match /settings/ai {
-      allow read: if false;
-      allow write: if isAuthed();
+      allow read, write: if isAuthed();
     }
     match /settings/telegramSecret {
-      allow read: if false;
-      allow write: if isAuthed();
+      allow read, write: if isAuthed();
     }
     match /settings/aiStatus {
       allow read, write: if isAuthed();

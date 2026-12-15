@@ -1,0 +1,164 @@
+/* Optional AI second-opinion layer.
+   Providers (owner chooses; keys ONLY from secrets/env, never code):
+   - "gemini"    Google AI Studio key  -> generativelanguage.googleapis.com
+   - "anthropic" Anthropic-compatible baseURL (e.g. the owner's provider
+                 config) with x-api-key
+   - "openai"    OpenAI-compatible baseURL with Bearer key
+   The AI can only APPROVE or VETO a setup the ICT engine already scored
+   >= threshold. It can never invent an entry, move a stop, or override
+   risk rules. If AI is off or fails, the engine decision stands. */
+
+function prompt(result, headlines) {
+  return [
+    'You are a risk reviewer for an ICT (Inner Circle Trader) scalp signal bot.',
+    'The deterministic engine found this setup. Decide APPROVE or VETO only.',
+    'Veto if: news risk is high, confirmations contradict each other, or the',
+    'setup is counter-trend without exceptional manipulation evidence.',
+    'Reply with ONLY JSON: {"decision":"APPROVE"|"VETO","confidence":0-100,"reason":"short"}',
+    '',
+    JSON.stringify({
+      symbol: result.symbol, direction: result.direction, score: result.score,
+      grade: result.grade, entry: result.entry, stopLoss: result.stopLoss,
+      takeProfits: result.takeProfits, rr: result.rr, leverage: result.leverage,
+      manipulation: result.manipulation, bias: result.bias,
+      killZone: result.killZone.active,
+      confirmations: result.confirmations, missing: result.missing,
+      warnings: result.warnings
+    }),
+    '',
+    'Recent headlines: ' + (headlines && headlines.length
+      ? headlines.slice(0, 8).map(h => '- ' + h.title).join('\n') : 'none')
+  ].join('\n');
+}
+
+function parseDecision(text, model) {
+  const m = (text || '').match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[0]);
+    if (j.decision !== 'APPROVE' && j.decision !== 'VETO') return null;
+    return {
+      decision: j.decision,
+      confidence: Math.max(0, Math.min(100, +j.confidence || 0)),
+      reason: String(j.reason || '').slice(0, 240),
+      model
+    };
+  } catch (e) { return null; }
+}
+
+async function callGemini(config, text) {
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+    encodeURIComponent(config.model) + ':generateContent?key=' +
+    encodeURIComponent(config.apiKey);
+  const r = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text }] }] })
+  });
+  if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
+  const j = await r.json();
+  return (((j.candidates || [])[0] || {}).content || {}).parts
+    ? j.candidates[0].content.parts.map(p => p.text || '').join('')
+    : '';
+}
+
+async function callAnthropic(config, text) {
+  const base = (config.baseURL || 'https://api.anthropic.com/v1').replace(/\/$/, '');
+  const r = await fetch(base + '/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': config.apiKey,
+      'anthropic-version': '2023-06-01'
+    },
+    body: JSON.stringify({
+      model: config.model, max_tokens: 300,
+      messages: [{ role: 'user', content: text }]
+    })
+  });
+  if (!r.ok) throw new Error('Anthropic-compatible HTTP ' + r.status);
+  const j = await r.json();
+  return (j.content || []).map(c => c.text || '').join('');
+}
+
+async function callOpenAi(config, text) {
+  const base = (config.baseURL || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const r = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + config.apiKey
+    },
+    body: JSON.stringify({
+      model: config.model,
+      messages: [{ role: 'user', content: text }]
+    })
+  });
+  if (!r.ok) throw new Error('OpenAI-compatible HTTP ' + r.status);
+  const j = await r.json();
+  return (((j.choices || [])[0] || {}).message || {}).content || '';
+}
+
+/* config: {provider, model, apiKey, baseURL} — from env/secrets. */
+async function review(result, headlines, config) {
+  if (!config || !config.apiKey || !config.model || !config.provider) return null;
+  try {
+    const text = prompt(result, headlines);
+    let out;
+    if (config.provider === 'gemini') out = await callGemini(config, text);
+    else if (config.provider === 'anthropic') out = await callAnthropic(config, text);
+    else if (config.provider === 'openai') out = await callOpenAi(config, text);
+    else return null;
+    return parseDecision(out, config.model);
+  } catch (e) {
+    console.error('AI review failed (engine decision stands):', e.message);
+    return null;
+  }
+}
+
+/* Import the model list after a key is entered (dashboard + runner). */
+async function listModels(config) {
+  if (config.provider === 'gemini') {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?key=' +
+      encodeURIComponent(config.apiKey));
+    if (!r.ok) throw new Error('Gemini models HTTP ' + r.status);
+    const j = await r.json();
+    return (j.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => m.name.replace(/^models\//, ''));
+  }
+  const base = (config.baseURL || '').replace(/\/$/, '');
+  if (!base) throw new Error('baseURL required for model import');
+  const headers = config.provider === 'anthropic'
+    ? { 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' }
+    : { Authorization: 'Bearer ' + config.apiKey };
+  const r = await fetch(base + '/models', { headers });
+  if (!r.ok) throw new Error('Models HTTP ' + r.status);
+  const j = await r.json();
+  return (j.data || j.models || []).map(m => m.id || m.name).filter(Boolean);
+}
+
+function configFromEnv(env) {
+  env = env || {};
+  if (env.GEMINI_API_KEY) {
+    return { provider: 'gemini', apiKey: env.GEMINI_API_KEY, model: env.AI_MODEL || 'gemini-2.0-flash' };
+  }
+  if (env.AI_API_KEY && env.AI_PROVIDER) {
+    return {
+      provider: env.AI_PROVIDER, apiKey: env.AI_API_KEY,
+      model: env.AI_MODEL || '', baseURL: env.AI_BASE_URL || ''
+    };
+  }
+  return null;
+}
+
+/* Settings entered inside the website (Firestore settings/ai, written by
+   the dashboard, read only by the runner via service account). */
+function configFromSettings(settings) {
+  if (!settings || !settings.apiKey || !settings.model || !settings.provider) return null;
+  return {
+    provider: settings.provider, apiKey: settings.apiKey,
+    model: settings.model, baseURL: settings.baseURL || ''
+  };
+}
+
+module.exports = { review, listModels, parseDecision, configFromEnv, configFromSettings };

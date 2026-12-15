@@ -1,0 +1,47 @@
+name: ICT Signal Bot
+# PRIVATE repo, GitHub Free: ~2,000 Actions minutes/month included.
+# Schedule is kill-zone focused so it stays inside the free allowance:
+#   Mon-Fri 06:00-15:50 UTC every 10 min  (London + New York kill zones,
+#                                          covers winter and summer offsets)
+#   Mon-Fri 16:00-19:45 UTC every 15 min  (Silver Bullet PM window)
+# Roughly 1,700 billed minutes/month. Zero npm dependencies, so each run
+# is short. Secrets (Settings -> Secrets and variables -> Actions):
+#   TELEGRAM_BOT_TOKEN            (required for Telegram)
+#   FIREBASE_SERVICE_ACCOUNT_JSON (required for Firestore state/groups)
+#   GEMINI_API_KEY                (optional, Google AI Studio)
+#   AI_PROVIDER / AI_API_KEY / AI_BASE_URL / AI_MODEL (optional provider)
+# Never commit real keys to the repo, private or not.
+on:
+  schedule:
+    - cron: '*/10 6-15 * * 1-5'
+    - cron: '*/15 16-19 * * 1-5'
+  workflow_dispatch: {}
+
+concurrency:
+  group: ict-signal-bot
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Scan markets, follow virtual trades, capture news
+        env:
+          INTERVAL: 5m
+          UNIVERSE_LIMIT: '40'
+          SCORE_THRESHOLD: '75'
+          MAX_OPEN_TRADES: '5'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_PROVIDER: ${{ secrets.AI_PROVIDER }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+        run: node bot/run-signal.js

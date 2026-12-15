@@ -1,0 +1,192 @@
+/*
+ * ICT Signal Bot runner — one scan cycle, three runtimes:
+ *   PC mode        node bot/local-runner.js   (no GitHub, double-click .bat)
+ *   Cloudflare     cloudflare/worker.js       (free cloud, no GitHub)
+ *   GitHub Actions .github/workflows          (optional)
+ * Firebase Spark has no Cloud Functions, so scheduling lives in one of
+ * these. Firestore (trading-bot-f8868) holds state, Telegram groups added
+ * in the dashboard, the signal journal and learning stats.
+ *
+ * Cycle: news capture -> follow virtual trades (TP/SL updates) ->
+ * self-training threshold -> scan USDT.P perpetual universe for scalp
+ * setups -> AI approve/veto (optional) -> open virtual trade + Telegram.
+ * One open trade per coin until TP/SL closes it.
+ */
+const { analyze } = require('../public/js/ict-engine.js');
+const market = require('./lib/market');
+const telegram = require('./lib/telegram');
+const tracker = require('./lib/tracker');
+const news = require('./lib/news');
+const ai = require('./lib/ai');
+const learning = require('./lib/learning');
+const { createStore } = require('./lib/store');
+
+async function runOnce(env, kv) {
+  env = env || (typeof process !== 'undefined' ? process.env : {});
+  const now = new Date();
+  const store = createStore(env, kv);
+  const state = await store.loadState();
+  const destinations = await store.loadDestinations();
+  // Keys entered inside the website (Firestore settings) win over env.
+  const token = (await store.loadTelegramToken().catch(() => null)) ||
+    env.TELEGRAM_BOT_TOKEN;
+  const log = [];
+  const say = m => { console.log(m); log.push(m); };
+
+  // Dashboard "Send test" requests for Telegram groups.
+  for (const g of await store.clearTestRequests()) {
+    await telegram.sendTo(g.chatId,
+      '✅ ICT Signal Bot connected to "' + (g.name || g.chatId) +
+      '". Signals, TP/SL updates and news alerts will arrive here.', token);
+    say('Telegram test sent to ' + (g.name || g.chatId));
+  }
+
+  // 1) News auto-capture. High-impact items alert + pause new entries 30m.
+  let headlines = [];
+  try {
+    headlines = await news.fetchNews(90);
+    for (const item of headlines) {
+      if (state.seenNews.includes(item.id)) continue;
+      state.seenNews.push(item.id);
+      await store.saveNews(item).catch(() => {});
+      if (item.highImpact) {
+        state.newsPauseUntil = new Date(now.getTime() + 30 * 60000).toISOString();
+        await telegram.broadcast(destinations, 'news', telegram.newsMessage(item), token);
+        say('HIGH-IMPACT NEWS: ' + item.title);
+      }
+    }
+    state.seenNews = state.seenNews.slice(-300);
+  } catch (e) { say('News capture failed: ' + e.message); }
+  const newsPaused = state.newsPauseUntil && now < new Date(state.newsPauseUntil);
+
+  // 2) Follow virtual trades: TP1 -> breakeven update, TP2/SL -> close.
+  for (const trade of state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING')) {
+    try {
+      const price = await market.price(trade.symbol);
+      const ev = tracker.advance(trade, price, now);
+      if (!ev) continue;
+      if (ev.type === 'FILLED') {
+        await telegram.broadcast(destinations, 'update',
+          telegram.updateMessage(trade, 'Entry filled at ' + telegram.fmt(price) +
+            '. Virtual trade is live.'), token);
+      } else if (ev.type === 'TP1') {
+        await telegram.broadcast(destinations, 'update',
+          telegram.tpHitMessage(trade, 1, price), token);
+      } else if (ev.type === 'WIN_TP2') {
+        await telegram.broadcast(destinations, 'update',
+          telegram.tpHitMessage(trade, 2, price), token);
+      } else if (ev.type === 'LOSS_SL') {
+        await telegram.broadcast(destinations, 'update',
+          telegram.slHitMessage(trade, price), token);
+      } else if (ev.type === 'WIN_TP1_BE') {
+        await telegram.broadcast(destinations, 'update',
+          telegram.updateMessage(trade, 'TP1 was hit, price returned to breakeven. ' +
+            'Closed flat/slightly green: ' + telegram.pct(trade.pnlPercent) +
+            ' (' + trade.rMultiple + 'R).'), token);
+      } else {
+        await telegram.broadcast(destinations, 'update',
+          telegram.updateMessage(trade, 'Setup ' + ev.type.toLowerCase() +
+            ' before entry. No trade taken; coin is free again.'), token);
+      }
+      say(trade.symbol + ' virtual trade event: ' + ev.type);
+    } catch (e) { say('Tracking ' + trade.symbol + ' failed: ' + e.message); }
+  }
+
+  // 3) Self-training: stats + bounded threshold adaptation.
+  const s = learning.stats(state.trades);
+  const baseThreshold = +(env.SCORE_THRESHOLD || 75);
+  const adaptation = learning.adaptedThreshold(baseThreshold, s);
+  await store.saveLearning({ ...s, threshold: adaptation.threshold, reason: adaptation.reason })
+    .catch(() => {});
+  const slDay = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
+  if (state.lastReportDay !== slDay && s.closedTrades > 0) {
+    state.lastReportDay = slDay;
+    await telegram.broadcast(destinations, 'update',
+      learning.reportMessage(s, adaptation), token);
+  }
+
+  // 4) Scan the USDT.P perpetual universe for scalp setups.
+  const interval = env.INTERVAL || '5m';
+  const universeLimit = +(env.UNIVERSE_LIMIT || 40);
+  const maxOpen = +(env.MAX_OPEN_TRADES || 5);
+  const maxNew = +(env.MAX_NEW_SIGNALS_PER_RUN || 3);
+  const openCount = state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length;
+  let candidates = [];
+  if (newsPaused) {
+    say('News pause active until ' + state.newsPauseUntil + ' — no new entries.');
+  } else if (openCount >= maxOpen) {
+    say('Max open virtual trades reached (' + maxOpen + ') — scanning paused for entries.');
+  } else {
+    const universe = await market.perpetualUniverse(universeLimit);
+    const btcCorr = await market.klines('BTCUSDT', interval, 200).catch(() => null);
+    say('Scanning ' + universe.length + ' USDT.P perpetuals (' + interval +
+      ' scalp), threshold ' + adaptation.threshold + ', open trades ' + openCount);
+    for (const coin of universe) {
+      if (tracker.hasOpenTrade(state.trades, coin.symbol)) continue; // one per coin
+      try {
+        const [candles, htf] = await Promise.all([
+          market.klines(coin.symbol, interval, 200),
+          market.klines(coin.symbol, '15m', 200)
+        ]);
+        const r = analyze({
+          symbol: coin.symbol, candles, htfCandles: htf,
+          correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCorr, now
+        });
+        if ((r.status === 'SIGNAL' || r.status === 'SETUP_FORMING') &&
+            r.score >= adaptation.threshold) {
+          candidates.push(r);
+        }
+      } catch (e) { /* one coin failing never stops the scan */ }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    say('Candidates over threshold: ' + candidates.length);
+  }
+
+  // 5) AI approve/veto (optional), then open virtual trade + Telegram.
+  const aiConfig = ai.configFromSettings(
+    await store.loadAiConfig().catch(() => null)) || ai.configFromEnv(env);
+  let opened = 0;
+  for (const r of candidates) {
+    if (opened >= maxNew || openCount + opened >= maxOpen) break;
+    if (tracker.hasOpenTrade(state.trades, r.symbol)) continue;
+    let verdict = null;
+    if (aiConfig) {
+      verdict = await ai.review(r, headlines, aiConfig);
+      if (verdict && verdict.decision === 'VETO') {
+        say(r.symbol + ' vetoed by AI (' + verdict.model + '): ' + verdict.reason);
+        continue;
+      }
+    }
+    const trade = tracker.openTrade(r, now);
+    state.trades.push(trade);
+    opened++;
+    await telegram.broadcast(destinations, 'signal',
+      telegram.entryMessage(r, verdict), token);
+    await store.saveSignal({
+      symbol: r.symbol, display: market.displaySymbol(r.symbol),
+      status: r.status, direction: r.direction, score: r.score, grade: r.grade,
+      entry: r.entry, entryZone: r.entryZone, stopLoss: r.stopLoss,
+      takeProfits: r.takeProfits, rr: r.rr, leverage: r.leverage,
+      manipulation: r.manipulation, confirmations: r.confirmations,
+      killZone: r.killZone.active, ai: verdict, tradeId: trade.id,
+      source: store.kind, createdAt: now.toISOString()
+    }).catch(e => say('Save signal failed: ' + e.message));
+    say('SIGNAL ' + r.direction + ' ' + market.displaySymbol(r.symbol) +
+      ' score ' + r.score + ' x' + r.leverage + ' -> virtual trade opened');
+  }
+
+  state.trades = state.trades.slice(-300);
+  await store.saveState(state);
+  say('Cycle done. Open: ' +
+    state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length +
+    ' · Closed: ' + s.closedTrades + ' · Win rate: ' +
+    (s.winRate === null ? '-' : s.winRate + '%') + ' · Threshold: ' + adaptation.threshold);
+  return { log, opened, candidates: candidates.length, stats: s, threshold: adaptation.threshold };
+}
+
+if (typeof require !== 'undefined' && typeof module !== 'undefined' &&
+    require.main === module) {
+  runOnce().catch(e => { console.error(e); process.exit(1); });
+}
+
+module.exports = { runOnce };

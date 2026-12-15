@@ -1,0 +1,49 @@
+rules_version = '2';
+// Firebase Spark (free). The runner (GitHub private repo / PC) writes with a
+// service account, which bypasses these rules. Dashboard reads the journal,
+// open virtual trades, news and learning stats, and manages Telegram groups
+// in settings/telegram. NOTE: until Firebase Auth is added (Phase 4), anyone
+// with the dashboard link could edit the Telegram group list — the bot token
+// itself stays in GitHub Secrets, so worst case is signals going to an extra
+// group. Add Auth before sharing the dashboard publicly.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /signals/{id} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasAll(['symbol', 'status', 'score']);
+      allow update, delete: if false;
+    }
+    match /settings/telegram {
+      allow read, write: if true;
+    }
+    // API keys entered inside the website: the dashboard can WRITE them,
+    // nobody can READ them back through the web. Only the runner (service
+    // account, bypasses rules) reads them. Status docs hold no secrets.
+    match /settings/ai {
+      allow read: if false;
+      allow write: if true;
+    }
+    match /settings/telegramSecret {
+      allow read: if false;
+      allow write: if true;
+    }
+    match /settings/aiStatus {
+      allow read, write: if true;
+    }
+    match /botState/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /news/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /learningStats/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

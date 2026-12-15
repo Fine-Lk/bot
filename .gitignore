@@ -1,0 +1,6 @@
+node_modules/
+bot/.env
+bot/state.json
+bot/settings.json
+*.log
+.DS_Store

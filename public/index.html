@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ICT Signal Bot — Manipulation Hunter</title>
+<style>
+  :root{--bg:#070a14;--card:#11172a;--card2:#182040;--text:#eef1f8;--muted:#93a0bd;--accent:#7c3aed;--accent2:#38bdf8;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--border:#24304f}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:radial-gradient(1000px 500px at 80% -10%,#2a1656 0%,var(--bg) 55%);color:var(--text);font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;padding:18px;min-height:100vh}
+  .wrap{max-width:1120px;margin:0 auto}
+  header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin-bottom:14px}
+  .brand{display:flex;gap:12px;align-items:center}
+  .logo{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900}
+  h1{font-size:22px} h1 span{background:linear-gradient(90deg,#a78bfa,#38bdf8);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--muted);font-size:13px;margin-top:2px}
+  .clocks{display:flex;gap:10px;flex-wrap:wrap}
+  .clock{background:rgba(17,23,42,.85);border:1px solid var(--border);border-radius:12px;padding:8px 14px;text-align:center;min-width:96px}
+  .clock b{display:block;font-size:17px}.clock small{color:var(--muted);font-size:10px;letter-spacing:.08em}
+  .clock.live{border-color:var(--green);box-shadow:0 0 0 1px var(--green) inset}
+  nav.tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+  nav.tabs button{background:var(--card);color:var(--muted);border:1px solid var(--border);border-radius:99px;padding:9px 18px;font-size:14px;cursor:pointer;font-weight:600}
+  nav.tabs button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .tabpage{display:none}.tabpage.active{display:block}
+  .controls{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;align-items:center}
+  select,button.btn{background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-size:14px;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);font-weight:700}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:820px){.grid{grid-template-columns:1fr}}
+  .card{background:rgba(17,23,42,.92);border:1px solid var(--border);border-radius:18px;padding:18px}
+  .card h2{font-size:12px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase;margin-bottom:12px}
+  .wide{grid-column:1/-1}
+  .status{font-size:38px;font-weight:900;letter-spacing:.02em;line-height:1.05}
+  .status.SIGNAL{color:var(--green)} .status.SETUP_FORMING{color:var(--accent2)}
+  .status.WATCH{color:var(--amber)} .status.NO_TRADE{color:var(--muted)}
+  .dir{font-size:15px;margin-top:6px;color:var(--text)}
+  .scorebar{height:12px;background:var(--card2);border-radius:99px;overflow:hidden;margin:16px 0 6px}
+  .scorefill{height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2),var(--green));transition:width .6s}
+  .plan{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .plan div{background:var(--card2);border-radius:12px;padding:12px}
+  .plan small{color:var(--muted);display:block;font-size:11px;letter-spacing:.06em;text-transform:uppercase;margin-bottom:3px}
+  .plan b{font-size:18px}
+  ul{list-style:none} li{padding:7px 0;border-bottom:1px solid var(--border);font-size:14px;line-height:1.45}
+  li:last-child{border-bottom:none}
+  .ok li::before{content:'✓ ';color:var(--green);font-weight:800}
+  .miss li::before{content:'✗ ';color:var(--red);font-weight:800}
+  .warn{color:var(--amber);font-size:14px;padding:6px 0}
+  .muted{color:var(--muted);font-size:13px;line-height:1.6}
+  canvas#chart{width:100%;height:340px;display:block;background:#0a0f1f;border-radius:12px}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+  .legend i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:5px;border-radius:2px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th{color:var(--muted);text-align:left;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:8px}
+  td{padding:10px 8px;border-top:1px solid var(--border)}
+  tr.row{cursor:pointer} tr.row:hover td{background:var(--card2)}
+  .pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700}
+  .pill.SIGNAL{background:rgba(34,197,94,.18);color:var(--green)}
+  .pill.SETUP_FORMING{background:rgba(56,189,248,.18);color:var(--accent2)}
+  .pill.WATCH{background:rgba(245,158,11,.18);color:var(--amber)}
+  .pill.NO_TRADE{background:rgba(147,160,189,.15);color:var(--muted)}
+  .journal li{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:10px 0 4px}
+  .box{background:var(--card2);border:1px solid var(--border);border-radius:12px;padding:12px;flex:1 1 150px;font-size:13px;line-height:1.5}
+  .box b{display:block;font-size:14px;margin-bottom:3px}
+  .box small{color:var(--muted)}
+  .arrow{align-self:center;color:var(--accent2);font-weight:900;font-size:18px}
+  .box.decision{border-color:var(--amber)} .box.good{border-color:var(--green)} .box.bad{border-color:var(--red)}
+  pre.tree{background:#0a0f1f;border:1px solid var(--border);border-radius:12px;padding:16px;overflow:auto;font-size:13px;line-height:1.55;color:#c7d2fe}
+  .phase{border-left:3px solid var(--accent);padding:4px 0 4px 14px;margin-bottom:16px}
+  .phase h3{font-size:16px;margin-bottom:6px}
+  footer{margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">ICT</div>
+      <div>
+        <h1>ICT <span>Signal Bot</span></h1>
+        <div class="sub">Manipulation hunter · Firebase project <b>trading-bot-f8868</b> · free plan</div>
+      </div>
+    </div>
+    <div class="clocks">
+      <div class="clock"><b id="slTime">--:--</b><small>SRI LANKA</small></div>
+      <div class="clock"><b id="nyTime">--:--</b><small>NEW YORK</small></div>
+      <div class="clock" id="kzClock"><b id="kzName" style="font-size:13px;padding-top:3px">—</b><small>KILL ZONE</small></div>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="uml">Architecture (UML)</button>
+    <button data-tab="plan">Plan &amp; Structure</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+
+  <!-- ============ DASHBOARD ============ -->
+  <section class="tabpage active" id="tab-dashboard">
+    <div class="controls">
+      <select id="symbol">
+        <option value="BTCUSDT">BTC / USDT.P</option>
+        <option value="ETHUSDT">ETH / USDT.P</option>
+        <option value="SOLUSDT">SOL / USDT.P</option>
+        <option value="XMRUSDT">XMR / USDT.P</option>
+      <option value="BNBUSDT">BNB / USDT.P</option>
+      <option value="DOGEUSDT">DOGE / USDT.P</option>
+      </select>
+      <select id="interval">
+        <option value="5m" selected>5 minute (scalp)</option>
+        <option value="15m">15 minute</option>
+        <option value="1h">1 hour</option>
+      </select>
+      <button class="btn primary" id="scanBtn">Scan now</button>
+      <button class="btn" id="notifyBtn">Enable alerts</button>
+      <span class="muted" id="updated"></span>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Bot decision</h2>
+        <div class="status NO_TRADE" id="status">SCANNING…</div>
+        <div class="dir" id="direction"></div>
+        <div class="scorebar"><div class="scorefill" id="scoreFill"></div></div>
+        <div class="muted" id="scoreText">Score — / 100 · signal threshold 75</div>
+        <p class="muted" id="manipulation" style="margin-top:12px"></p>
+        <p class="muted" id="bias" style="margin-top:6px"></p>
+        <div id="warnings"></div>
+      </div>
+      <div class="card">
+        <h2>Trade plan (only if signal)</h2>
+        <div class="plan">
+          <div><small>Entry zone</small><b id="entryZone">—</b></div>
+          <div><small>Entry</small><b id="entry">—</b></div>
+          <div><small>Stop loss</small><b id="stop" style="color:var(--red)">—</b></div>
+          <div><small>Risk : Reward</small><b id="rr">—</b></div>
+          <div><small>Take profit 1 (2R)</small><b id="tp1" style="color:var(--green)">—</b></div>
+          <div><small>Take profit 2 (liquidity)</small><b id="tp2" style="color:var(--green)">—</b></div>
+        </div>
+        <p class="muted" id="invalidation" style="margin-top:12px"></p>
+        <p class="muted" style="margin-top:8px">Risk rule: max 0.5–1% per trade · max 2 signals taken per day · after 2 losses, stop for the day.</p>
+      </div>
+
+      <div class="card wide">
+        <h2>Chart — liquidity, entry zone, stop &amp; targets</h2>
+        <canvas id="chart"></canvas>
+        <div class="legend">
+          <span><i style="background:#38bdf8"></i>Entry zone (FVG / OB)</span>
+          <span><i style="background:#ef4444"></i>Stop loss</span>
+          <span><i style="background:#22c55e"></i>Take profits</span>
+          <span><i style="background:#f59e0b"></i>Liquidity pool</span>
+          <span><i style="background:#a78bfa"></i>Manipulation sweep</span>
+        </div>
+      </div>
+
+      <div class="card wide">
+        <h2>USDT.P perpetual scanner — most liquid coins (click a row to open)</h2>
+        <table>
+          <thead><tr><th>Market</th><th>Price</th><th>Decision</th><th>Direction</th><th>Score</th><th>Manipulation</th></tr></thead>
+          <tbody id="watchlist"><tr><td colspan="6" class="muted">Scanning all markets…</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Confirmations present</h2>
+        <ul class="ok" id="confirmations"><li>Waiting for first scan…</li></ul>
+      </div>
+      <div class="card">
+        <h2>What is missing</h2>
+        <ul class="miss" id="missing"><li>—</li></ul>
+      </div>
+
+      <div class="card">
+        <h2>Open virtual trades (bot is following these)</h2>
+        <ul id="openTrades"><li class="muted">Loading from Firestore…</li></ul>
+        <p class="muted" id="learningLine" style="margin-top:10px"></p>
+      </div>
+      <div class="card">
+        <h2>Latest captured news</h2>
+        <ul id="newsList"><li class="muted">Loading from Firestore…</li></ul>
+      </div>
+
+      <div class="card wide">
+        <h2>Signal journal</h2>
+        <p class="muted" id="firebaseState" style="margin-bottom:8px"></p>
+        <ul class="journal" id="journal"><li class="muted">No signals recorded yet. That is normal — good ICT setups are rare.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ UML ============ -->
+  <section class="tabpage" id="tab-uml">
+    <div class="grid">
+      <div class="card wide">
+        <h2>Component diagram — free-plan architecture</h2>
+        <div class="flow">
+          <div class="box"><b>Trader Browser</b><small>Dashboard UI + chart<br>ICT Engine (in-browser)</small></div>
+          <div class="arrow">⇄</div>
+          <div class="box"><b>Firebase Spark (free)</b><small>Hosting<br>Firestore: signals journal</small></div>
+          <div class="arrow">⇄</div>
+          <div class="box"><b>GitHub Actions (free)</b><small>Cron every 5 min<br>Runner + same ICT Engine</small></div>
+          <div class="arrow">→</div>
+          <div class="box"><b>Alerts</b><small>Telegram bot<br>Browser notification</small></div>
+        </div>
+        <p class="muted">Market data: Binance public API (free, no key). Firebase Spark has no Cloud Functions, so the free GitHub cron is the 24/7 server. One engine file runs in both places, so browser and runner can never disagree.</p>
+      </div>
+
+      <div class="card wide">
+        <h2>Activity diagram — the ICT decision</h2>
+        <div class="flow">
+          <div class="box"><b>1 · Scan</b><small>Build liquidity pools<br>equal highs/lows + swings</small></div>
+          <div class="arrow">→</div>
+          <div class="box decision"><b>2 · Manipulation?</b><small>Sweep through pool,<br>close back inside</small></div>
+          <div class="arrow">→</div>
+          <div class="box decision"><b>3 · MSS?</b><small>Structure shift<br>after the sweep</small></div>
+          <div class="arrow">→</div>
+          <div class="box decision"><b>4 · Displacement + FVG?</b><small>Entry zone<br>FVG or order block</small></div>
+          <div class="arrow">→</div>
+          <div class="box"><b>5 · Score 0–100</b><small>Premium/discount, OTE,<br>HTF bias, kill zone, SMT</small></div>
+          <div class="arrow">→</div>
+          <div class="box good"><b>6 · SIGNAL ≥ 75</b><small>Entry, SL beyond sweep,<br>TP1 2R, TP2 liquidity</small></div>
+        </div>
+        <div class="flow">
+          <div class="box bad"><b>No manipulation</b><small>NO TRADE — never chase breakouts</small></div>
+          <div class="box decision"><b>Trap seen, no MSS</b><small>WATCH — confirmation pending</small></div>
+          <div class="box decision"><b>Score &lt; 75</b><small>WATCH / NO TRADE + missing list</small></div>
+          <div class="box"><b>Setup forming</b><small>Limit-order idea at the zone</small></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Class diagram — engine core</h2>
+        <div class="flow" style="flex-direction:column">
+          <div class="box"><b>ICTEngine</b><small>analyze() · killZone() · htfBias()<br>swings() · liquidityPools() · findManipulation()</small></div>
+          <div class="box"><b>Candle / LiquidityPool / Manipulation</b><small>OHLCV · BSL/SSL pools · sweep direction, extreme, wick</small></div>
+          <div class="box"><b>SignalResult</b><small>status · direction · score · grade · entry · stopLoss<br>takeProfits · confirmations · missing · invalidation</small></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Sequence — one scan</h2>
+        <ul>
+          <li>1 · Trader / cron requests a scan</li>
+          <li>2 · Fetch LTF + HTF + correlated candles</li>
+          <li>3 · Engine: pools → manipulation → MSS → FVG → score</li>
+          <li>4 · Score ≥ 75 → save to Firestore + send alert</li>
+          <li>5 · Below threshold → NO TRADE + what is missing</li>
+        </ul>
+        <p class="muted" style="margin-top:10px">Full Mermaid UML (use case, component, class, sequence, activity, state) lives in <b>docs/UML.md</b> and renders on GitHub.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PLAN ============ -->
+  <section class="tabpage" id="tab-plan">
+    <div class="grid">
+      <div class="card">
+        <h2>Project structure</h2>
+<pre class="tree">ict-signal-bot/
+├─ public/              Firebase Hosting
+│  ├─ index.html        Dashboard (this UI)
+│  └─ js/
+│     ├─ ict-engine.js  THE BRAIN (browser + Node)
+│     ├─ app.js         UI, chart, Firestore
+│     └─ firebase-config.js
+├─ bot/run-signal.js    24/7 runner
+├─ .github/workflows/   Free cron */5
+├─ test/                Engine test
+├─ docs/UML.md          UML diagrams
+├─ docs/PLAN.md         Structure + roadmap
+├─ firebase.json
+└─ firestore.rules      Append-only journal</pre>
+      </div>
+      <div class="card wide">
+        <h2>Bot working hours (Sri Lanka time)</h2>
+        <p class="muted">GitHub private-repo runner, Monday–Friday. It starts scanning at
+        <b>11:30 AM</b> and works until <b>1:15 AM</b> — covering the London and New York
+        kill zones inside the free Actions allowance (~2,000 min/month).</p>
+        <table>
+          <thead><tr><th>Session / kill zone</th><th>Winter (now, Dec–Mar)</th><th>Summer (Mar–Nov)</th><th>Bot</th></tr></thead>
+          <tbody>
+            <tr><td>London Kill Zone</td><td>12:30 PM – 3:30 PM</td><td>11:30 AM – 2:30 PM</td><td>Scanning every 10 min</td></tr>
+            <tr><td>New York Kill Zone</td><td>5:30 PM – 8:30 PM</td><td>4:30 PM – 7:30 PM</td><td>Scanning every 10 min</td></tr>
+            <tr><td>Silver Bullet (AM)</td><td>8:30 PM – 9:30 PM</td><td>7:30 PM – 8:30 PM</td><td>Scanning every 10 min</td></tr>
+            <tr><td>London Close</td><td>8:30 PM – 10:30 PM</td><td>7:30 PM – 9:30 PM</td><td>Scanning</td></tr>
+            <tr><td>Silver Bullet (PM)</td><td>12:30 AM – 1:30 AM</td><td>11:30 PM – 12:30 AM</td><td>Scanning every 15 min until 1:15 AM</td></tr>
+            <tr><td>Asia Kill Zone</td><td>6:30 AM – 10:30 AM</td><td>5:30 AM – 9:30 AM</td><td>Resting (free-minutes saving)</td></tr>
+          </tbody>
+        </table>
+        <p class="muted" style="margin-top:10px">Weekends: runner rests (forex-style discipline; crypto never closes but weekend liquidity is thin).
+        PC mode can run 24/7 if you want Asia session too.</p>
+      </div>
+      <div class="card">
+        <h2>Roadmap</h2>
+        <div class="phase"><h3>Phase 1 — Live, free (now)</h3><p class="muted">Engine, dashboard, chart, watchlist, journal, UML. Owner steps: create Firestore, <b>firebase deploy</b>, push to GitHub, add Telegram + service-account secrets.</p></div>
+        <div class="phase"><h3>Phase 2 — Real ICT markets</h3><p class="muted">XAUUSD / EURUSD / GBPUSD / NAS100 data adapter (free API key), previous day/week pools, news filter. Engine unchanged.</p></div>
+        <div class="phase"><h3>Phase 3 — Proof</h3><p class="muted">Backtest replay (win rate, RR, drawdown per model &amp; kill zone), paper-trading outcomes, weekly summary.</p></div>
+        <div class="phase"><h3>Phase 4 — Personal</h3><p class="muted">Firebase Auth, per-user watchlist + risk %, position-size calculator, Sinhala explanations toggle.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section class="tabpage" id="tab-settings">
+    <div class="grid">
+      <div class="card">
+        <h2>Telegram groups / channels</h2>
+        <p class="muted">Add your group or channel here — signals, TP/SL updates and news alerts are sent automatically.
+        First add your bot as an <b>admin</b> of the group/channel (Post messages permission).
+        Chat ID: public channel = <b>@yourchannel</b>; private group = <b>-100xxxxxxxxxx</b>
+        (add @userinfobot to the group once to see the ID, then remove it).</p>
+        <div style="display:grid;gap:10px;margin-top:14px">
+          <input id="tgName" placeholder="Group name (e.g. My Signals)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+          <input id="tgChatId" placeholder="Chat ID (@channel or -1001234567890)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+          <label class="muted"><input type="checkbox" id="tgSignals" checked> Entry signals</label>
+          <label class="muted"><input type="checkbox" id="tgUpdates" checked> TP / SL updates</label>
+          <label class="muted"><input type="checkbox" id="tgNews" checked> High-impact news alerts</label>
+          <button class="btn primary" id="tgAdd">Add Telegram group</button>
+          <span class="muted" id="tgStatus"></span>
+        </div>
+        <ul id="tgList" style="margin-top:14px"><li class="muted">Loading groups from Firestore…</li></ul>
+        <div style="display:grid;gap:10px;margin-top:18px;border-top:1px solid var(--border);padding-top:16px">
+          <label class="muted"><b>Telegram bot token</b> — enter it here in the website, not in code.
+          It is saved write-only: nobody can read it back from the web.</label>
+          <input id="tgToken" type="password" placeholder="Bot token from @BotFather" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+          <button class="btn primary" id="tgTokenSave">Save bot token in website</button>
+          <span class="muted" id="tgTokenStatus"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>AI model (approve / veto layer)</h2>
+        <p class="muted">Choose the provider, paste the key, import the model list, pick the model.
+        The chosen model reviews every engine signal and can veto it — it can never invent an entry.
+        <b>Enter the key here in the website — not in code.</b> Saving stores it write-only in
+        Firestore: nobody can read it back from the web, only the runner uses it.</p>
+        <div style="display:grid;gap:10px;margin-top:14px">
+          <select id="aiProvider">
+            <option value="gemini">Google AI Studio (Gemini)</option>
+            <option value="anthropic">Anthropic-compatible provider</option>
+            <option value="openai">OpenAI-compatible provider</option>
+          </select>
+          <input id="aiBaseUrl" placeholder="Base URL (provider only, e.g. https://api.mwapi.dev/v1)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+          <input id="aiKey" type="password" placeholder="API key (saved write-only from this website)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
+          <button class="btn" id="aiImport">Import models with this key</button>
+          <select id="aiModel"><option value="">— import models first —</option></select>
+          <button class="btn primary" id="aiSave">Save API key + model in website</button>
+          <span class="muted" id="aiStatus"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="muted">
+    Education tool, not financial advice. No bot can guarantee the exact point or profit — manipulation detection is probabilistic.
+    Demo / paper-trade first, backtest at least 100 setups, and only ever risk money you can afford to lose.
+  </footer>
+</div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/ict-engine.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

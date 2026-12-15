@@ -344,7 +344,7 @@
   var tgGroups = [];
   function renderGroups() {
     $('tgList').innerHTML = tgGroups.length ? tgGroups.map(function (g, i) {
-      return '<li><b>' + (g.name || g.chatId) + '</b> <span class="muted">' + g.chatId +
+      return '<li><b>' + esc(g.name || g.chatId) + '</b> <span class="muted">' + esc(g.chatId) +
         ' · signals ' + (g.signals === false ? 'off' : 'on') +
         ' · updates ' + (g.updates === false ? 'off' : 'on') +
         ' · news ' + (g.news === false ? 'off' : 'on') + '</span> ' +
@@ -358,8 +358,28 @@
     });
     document.querySelectorAll('[data-tg-test]').forEach(function (b) {
       b.addEventListener('click', function () {
-        tgGroups[+b.dataset.tgTest].testRequested = true;
-        saveGroups('Test requested — it arrives on the next runner cycle (make sure the bot is admin).');
+        var g = tgGroups[+b.dataset.tgTest];
+        if (!g) return;
+        var token = $('tgToken').value.trim() || lastTgTokenMem;
+        if (token) {
+          $('tgStatus').textContent = 'Sending test message to ' + (g.name || g.chatId) + '…';
+          fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/sendMessage', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: g.chatId,
+              text: '✅ ICT Signal Bot connected to "' + (g.name || g.chatId) + '". Signals, TP/SL updates and news alerts will arrive here.'
+            })
+          }).then(function (r) { return r.json(); }).then(function (j) {
+            if (!j.ok) throw new Error(j.description || 'Telegram API error');
+            $('tgStatus').textContent = '✅ Test message sent to ' + (g.name || g.chatId) + '!';
+          }).catch(function (e) {
+            $('tgStatus').textContent = '❌ Test failed: ' + e.message + ' (make sure Bot is Admin with Post Messages permission).';
+          });
+        } else {
+          g.testRequested = true;
+          saveGroups('Save Bot Token above for instant test, or wait for the next runner cycle.');
+        }
       });
     });
   }

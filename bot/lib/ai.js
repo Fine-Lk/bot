@@ -161,4 +161,33 @@ function configFromSettings(settings) {
   };
 }
 
-module.exports = { review, listModels, parseDecision, configFromEnv, configFromSettings };
+async function summarizeNews(item, config) {
+  if (!config || !config.apiKey || !config.model) return null;
+  const ask = [
+    'Analyze this crypto news headline for a USDT.P futures trader.',
+    'Reply ONLY JSON: {"impact":"Very High"|"High"|"Normal"|"Low","simpleDesc":"1-2 simple English sentences explaining market effect"}',
+    'Headline: ' + item.title,
+    'Source: ' + (item.source || '')
+  ].join('\n');
+  try {
+    let raw = '';
+    if (config.provider === 'gemini') raw = await callGemini(config, ask);
+    else if (config.provider === 'anthropic') raw = await callAnthropic(config, ask);
+    else if (config.provider === 'openai') raw = await callOpenAi(config, ask);
+    const m = (raw || '').match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const j = JSON.parse(m[0]);
+    const valid = ['Very High', 'High', 'Normal', 'Low'];
+    const impact = valid.includes(j.impact) ? j.impact : item.impactLevel;
+    return {
+      impactLevel: impact,
+      highImpact: impact === 'Very High' || impact === 'High',
+      delayMinutes: impact === 'Very High' ? 45 : (impact === 'High' ? 30 : 0),
+      simpleDesc: String(j.simpleDesc || item.simpleDesc || '').slice(0, 260)
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+module.exports = { review, summarizeNews, listModels, parseDecision, configFromEnv, configFromSettings };

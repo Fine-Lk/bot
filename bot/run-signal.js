@@ -41,18 +41,33 @@ async function runOnce(env, kv) {
     say('Telegram test sent to ' + (g.name || g.chatId));
   }
 
-  // 1) News auto-capture. High-impact items alert + pause new entries 30m.
+  const aiConfig = ai.configFromSettings(
+    await store.loadAiConfig().catch(() => null)) || ai.configFromEnv(env);
+  const slDay = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
+  if (state.lastScheduleDay !== slDay) {
+    state.lastScheduleDay = slDay;
+    await telegram.broadcast(destinations, 'update',
+      telegram.dailyScheduleMessage(now), token);
+    say('Daily auto-trading time table sent to Telegram for ' + slDay);
+  }
+
+  // 1) News auto-capture + AI analysis. High/Very High impact pause entries.
   let headlines = [];
   try {
     headlines = await news.fetchNews(90);
     for (const item of headlines) {
       if (state.seenNews.includes(item.id)) continue;
       state.seenNews.push(item.id);
+      if (aiConfig) {
+        const aiNews = await ai.summarizeNews(item, aiConfig);
+        if (aiNews) Object.assign(item, aiNews);
+      }
       await store.saveNews(item).catch(() => {});
       if (item.highImpact) {
-        state.newsPauseUntil = new Date(now.getTime() + 30 * 60000).toISOString();
-        await telegram.broadcast(destinations, 'news', telegram.newsMessage(item), token);
-        say('HIGH-IMPACT NEWS: ' + item.title);
+        const delay = item.delayMinutes || 30;
+        state.newsPauseUntil = new Date(now.getTime() + delay * 60000).toISOString();
+        await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
+        say(item.impactLevel.toUpperCase() + ' NEWS (' + delay + 'm pause): ' + item.title);
       }
     }
     state.seenNews = state.seenNews.slice(-300);
@@ -98,7 +113,6 @@ async function runOnce(env, kv) {
   const adaptation = learning.adaptedThreshold(baseThreshold, s);
   await store.saveLearning({ ...s, threshold: adaptation.threshold, reason: adaptation.reason })
     .catch(() => {});
-  const slDay = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
   if (state.lastReportDay !== slDay && s.closedTrades > 0) {
     state.lastReportDay = slDay;
     await telegram.broadcast(destinations, 'update',
@@ -135,19 +149,24 @@ async function runOnce(env, kv) {
       btcCache[m.entryTf] = await market.klines('BTCUSDT', m.entryTf, 200).catch(() => null);
     }
     const pickedCoins = new Set();
+    const preAlerts = [];
     for (const coin of universe) {
       if (tracker.hasOpenTrade(state.trades, coin.symbol)) continue; // one per coin
       try {
-        const [c5, c15, c1h] = await Promise.all([
-          market.klines(coin.symbol, '5m', 200),
+        const [c1d, c1h, c30, c15, c5, c1] = await Promise.all([
+          market.klines(coin.symbol, '1d', 30),
+          market.klines(coin.symbol, '1h', 200),
+          market.klines(coin.symbol, '30m', 200),
           market.klines(coin.symbol, '15m', 200),
-          market.klines(coin.symbol, '1h', 200)
+          market.klines(coin.symbol, '5m', 200),
+          market.klines(coin.symbol, '1m', 120)
         ]);
-        const tfMap = { '5m': c5, '15m': c15, '1h': c1h };
+        const tfMap = { '1d': c1d, '1h': c1h, '30m': c30, '15m': c15, '5m': c5, '1m': c1 };
         let best = null;
         for (const m of modes) {
           const r = analyze({
             symbol: coin.symbol, candles: tfMap[m.entryTf], htfCandles: tfMap[m.htf],
+            dailyCandles: c1d, mtfCandles: tfMap,
             correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCache[m.entryTf], now
           });
           r.tradeType = m.label;
@@ -158,17 +177,26 @@ async function runOnce(env, kv) {
         }
         if (best && !pickedCoins.has(coin.symbol)) {
           pickedCoins.add(coin.symbol);
-          candidates.push(best);
+          if (best.status === 'SETUP_FORMING') preAlerts.push(best);
+          else candidates.push(best);
         }
       } catch (e) { /* one coin failing never stops the scan */ }
     }
+    state.preAlerts = state.preAlerts || {};
+    const hourKey = now.toISOString().slice(0, 13);
+    for (const pre of preAlerts.slice(0, 3)) {
+      const pKey = pre.symbol + '|' + pre.direction + '|' + hourKey;
+      if (state.preAlerts[pKey]) continue;
+      state.preAlerts[pKey] = now.toISOString();
+      await telegram.broadcast(destinations, 'signal',
+        telegram.preSignalMessage(pre), token);
+      say('5-MIN PRE-ALERT: ' + pre.symbol + ' ' + pre.direction + ' (' + pre.tradeType + ')');
+    }
     candidates.sort((a, b) => b.score - a.score);
-    say('Candidates over threshold: ' + candidates.length);
+    say('Candidates over threshold: ' + candidates.length + ' · Pre-alerts: ' + preAlerts.length);
   }
 
   // 5) AI approve/veto (optional), then open virtual trade + Telegram.
-  const aiConfig = ai.configFromSettings(
-    await store.loadAiConfig().catch(() => null)) || ai.configFromEnv(env);
   let opened = 0;
   for (const r of candidates) {
     if (opened >= maxNew || openCount + opened >= maxOpen || state.dailySignals.count >= maxDaily) break;

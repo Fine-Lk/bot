@@ -193,10 +193,28 @@
     var atrVal = atr(candles);
     var sw = swings(candles);
     var pools = liquidityPools(candles, sw, atrVal);
+    var dailyCandles = input.dailyCandles || (input.mtfCandles && input.mtfCandles['1d']);
+    var pdh = null, pdl = null;
+    if (dailyCandles && dailyCandles.length >= 2) {
+      var prevDay = dailyCandles[dailyCandles.length - 2];
+      pdh = round(prevDay.high);
+      pdl = round(prevDay.low);
+      pools.push({ side: 'BSL', price: prevDay.high, touches: 2, equal: true, tag: 'PDH', lastIndex: candles.length - 1 });
+      pools.push({ side: 'SSL', price: prevDay.low, touches: 2, equal: true, tag: 'PDL', lastIndex: candles.length - 1 });
+    }
     var bias = htfBias(input.htfCandles);
     result.bias = bias;
     result.atr = atrVal;
     result.pools = pools;
+    result.pdh = pdh;
+    result.pdl = pdl;
+    if (input.mtfCandles) {
+      var tfOrder = ['1d', '1h', '30m', '15m', '5m', '1m'];
+      result.mtf = tfOrder.map(function (tf) {
+        var b = input.mtfCandles[tf] ? htfBias(input.mtfCandles[tf]) : { bias: 'UNKNOWN' };
+        return { tf: tf.toUpperCase(), bias: b.bias };
+      });
+    }
 
     var manip = findManipulation(candles, pools, atrVal);
     if (!manip) {
@@ -218,11 +236,19 @@
     function miss(text) { result.missing.push(text); }
 
     // 1) Manipulation quality (25)
+    var pdTag = manip.pool.tag ? ' [' + manip.pool.tag + ']' : '';
     confirm(manip.pool.equal ? 18 : 12,
-      'Manipulation detected: ' + result.manipulation.type + ' at ' + round(manip.pool.price) +
+      'Manipulation detected: ' + result.manipulation.type + pdTag + ' at ' + round(manip.pool.price) +
       (manip.pool.equal ? ' (equal ' + (long ? 'lows' : 'highs') + ' x' + manip.pool.touches + ' — resting stops taken)' : ''));
     if (manip.wickRatio > 0.4) confirm(7, 'Long rejection wick — price was pushed through stops and snapped back');
     else miss('Sweep wick is not a strong rejection yet');
+
+    if (result.mtf) {
+      var targetBias = long ? 'BULLISH' : 'BEARISH';
+      var aligned = result.mtf.filter(function (x) { return x.bias === targetBias; }).length;
+      if (aligned >= 4) confirm(5, 'Top-down MTF aligned ' + aligned + '/6 (1D→1H→30m→15m→5m→1m)');
+      else if (aligned <= 1) result.warnings.push('Weak top-down MTF alignment (' + aligned + '/6 timeframes agree).');
+    }
 
     // 2) Market structure shift after the sweep (20)
     var after = candles.slice(manip.index + 1);

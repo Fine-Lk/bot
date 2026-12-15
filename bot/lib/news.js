@@ -5,12 +5,32 @@ const FEEDS = [
   { source: 'Cointelegraph', url: 'https://cointelegraph.com/rss' },
   { source: 'Decrypt', url: 'https://decrypt.co/feed' }
 ];
-const HIGH_IMPACT = [
-  'etf', 'sec ', 'federal reserve', 'fed ', 'interest rate', 'cpi', 'inflation',
-  'hack', 'exploit', 'liquidation', 'bankrupt', 'ban ', 'lawsuit', 'approval',
-  'approved', 'rejected', 'war', 'crash', 'delist', 'listing', 'upgrade',
-  'mainnet', 'airdrop', 'whale', 'treasury', 'tariff', 'recession'
+const VERY_HIGH_IMPACT = [
+  'fomc', 'federal reserve', 'fed ', 'interest rate', 'cpi', 'nfp',
+  'hack', 'exploit', 'bankrupt', 'crash', 'war', 'emergency'
 ];
+const HIGH_IMPACT = [
+  'etf', 'sec ', 'inflation', 'liquidation', 'ban ', 'lawsuit', 'approval',
+  'approved', 'rejected', 'delist', 'listing', 'upgrade', 'mainnet',
+  'airdrop', 'whale', 'treasury', 'tariff', 'recession'
+];
+const NORMAL_IMPACT = [
+  'bitcoin', 'ethereum', 'crypto', 'binance', 'volume', 'market', 'rally', 'drop'
+];
+
+function classifyImpact(title) {
+  const lower = (title || '').toLowerCase();
+  if (VERY_HIGH_IMPACT.some(k => lower.includes(k))) {
+    return { impactLevel: 'Very High', highImpact: true, delayMinutes: 45 };
+  }
+  if (HIGH_IMPACT.some(k => lower.includes(k))) {
+    return { impactLevel: 'High', highImpact: true, delayMinutes: 30 };
+  }
+  if (NORMAL_IMPACT.some(k => lower.includes(k))) {
+    return { impactLevel: 'Normal', highImpact: false, delayMinutes: 0 };
+  }
+  return { impactLevel: 'Low', highImpact: false, delayMinutes: 0 };
+}
 
 function decode(s) {
   return (s || '')
@@ -28,12 +48,16 @@ function parseRss(xml, source) {
     const link = decode((b.match(/<link>([\s\S]*?)<\/link>/) || [])[1]);
     const date = decode((b.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]);
     if (!title) continue;
-    const lower = title.toLowerCase();
+    const cls = classifyImpact(title);
     items.push({
       id: (link || title).slice(0, 180),
       title, link, source,
       publishedAt: date ? new Date(date).toISOString() : new Date().toISOString(),
-      highImpact: HIGH_IMPACT.some(k => lower.includes(k))
+      highImpact: cls.highImpact,
+      impactLevel: cls.impactLevel,
+      delayMinutes: cls.delayMinutes,
+      simpleDesc: 'Crypto market news from ' + source + '. ' +
+        (cls.highImpact ? 'Expect higher volatility and spread spikes.' : 'Standard market update.')
     });
   }
   return items;
@@ -59,4 +83,4 @@ async function fetchNews(maxAgeMinutes = 90) {
     .sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt));
 }
 
-module.exports = { fetchNews, parseRss, HIGH_IMPACT };
+module.exports = { fetchNews, parseRss, classifyImpact, HIGH_IMPACT, VERY_HIGH_IMPACT };

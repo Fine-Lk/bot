@@ -77,15 +77,61 @@ function updateMessage(trade, text) {
   return 'ℹ️ UPDATE\n\n' + displaySymbol(trade.symbol) + ' ' + trade.direction + '\n' + text;
 }
 
-function newsMessage(item) {
+function slTimeStr(date) {
+  return new Date(date).toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Colombo', hour: '2-digit', minute: '2-digit', hour12: false
+  });
+}
+
+function newsMessage(item, now) {
+  now = now || new Date();
+  const impact = item.impactLevel || (item.highImpact ? 'High' : 'Normal');
+  const delay = item.delayMinutes != null ? item.delayMinutes : (item.highImpact ? 30 : 0);
+  const nextTime = delay > 0 ? slTimeStr(new Date(now.getTime() + delay * 60000)) + ' SL' : 'Immediate (no pause)';
   return [
-    '📰 NEWS ALERT' + (item.highImpact ? ' — HIGH IMPACT' : ''),
+    '📰 NEWS ALERT',
     '',
-    item.title,
-    item.source + (item.link ? '\n' + item.link : ''),
-    item.highImpact
-      ? '\n⚠️ High-impact news: new entries paused for 30 minutes. Protect open trades.'
-      : ''
+    'Headline: ' + item.title,
+    'Simple English: ' + (item.simpleDesc || 'Market update from ' + (item.source || 'RSS') + '.'),
+    'Impact: ' + impact,
+    'Trade entry Late time: ' + (delay > 0 ? delay + ' minutes pause' : '0 minutes (No delay)'),
+    'Next Trade entry Gave time: ' + nextTime,
+    item.source + (item.link ? '\n' + item.link : '')
+  ].join('\n');
+}
+
+function dailyScheduleMessage(now) {
+  now = now || new Date();
+  const slDate = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
+  return [
+    '📅 DAILY AUTO-TRADING TIME TABLE (' + slDate + ')',
+    '',
+    'All times in Sri Lanka Time (UTC+5:30):',
+    '• Asian Range (Accumulation): 06:30 – 10:30 SL',
+    '• London Kill Zone (Manipulation): 12:30 – 15:30 SL',
+    '• NY AM Kill Zone (Expansion): 17:30 – 20:30 SL',
+    '• NY Silver Bullet Window: 20:30 – 21:30 SL',
+    '• London Close (Reversal): 20:30 – 22:30 SL',
+    '• NY PM Silver Bullet: 00:30 – 01:30 SL',
+    '',
+    'Active Modes: SCALP (5m/15m) + DAY TRADE (15m/1h)',
+    'Top-Down MTF Check: 1D → 1H → 30m → 15m → 5m → 1m',
+    'Limits: Max 6 signals/day · Max 6 running · PDH/PDL liquidity active'
+  ].join('\n');
+}
+
+function preSignalMessage(r) {
+  const modeTag = r.tradeType ? ' (' + r.tradeType + ')' : '';
+  return [
+    '⏳ PRE-SIGNAL ALERT (~5 MIN BEFORE ENTRY)',
+    '',
+    displaySymbol(r.symbol) + ' — ' + r.direction + modeTag + ' SETUP FORMING',
+    'CURRENT PRICE: ' + fmt(r.price),
+    'WATCH ENTRY ZONE: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)),
+    'PLANNED SL: ' + fmt(r.stopLoss) + ' · TP1: ' + fmt(r.takeProfits[0]),
+    'SCORE: ' + r.score + '/100 (' + r.grade + ') · LEVERAGE: x' + r.leverage,
+    '',
+    'Prepare now — full entry signal will fire if price taps the zone.'
   ].join('\n');
 }
 
@@ -131,4 +177,8 @@ function storageAlertMessage(st) {
   ].join('\n');
 }
 
-module.exports = { entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage, storageAlertMessage, sendTo, broadcast, fmt, pct };
+module.exports = {
+  entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage,
+  dailyScheduleMessage, preSignalMessage, storageAlertMessage,
+  sendTo, broadcast, fmt, pct
+};

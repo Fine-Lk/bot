@@ -56,11 +56,13 @@
     return Promise.all([
       fetchKlines(symbol, interval, 200),
       fetchKlines(symbol, htf, 200),
+      fetchKlines(symbol, '1d', 30).catch(function () { return null; }),
       fetchKlines(CORRELATED[symbol] || 'BTCUSDT', interval, 200).catch(function () { return null; })
     ]).then(function (data) {
       var res = ICTEngine.analyze({
         symbol: symbol, candles: data[0], htfCandles: data[1],
-        correlatedCandles: symbol === 'BTCUSDT' ? null : data[2], now: new Date()
+        dailyCandles: data[2],
+        correlatedCandles: symbol === 'BTCUSDT' ? null : data[3], now: new Date()
       });
       res.tradeType = MODE_MAP[interval] || 'SCALP';
       return { candles: data[0], result: res };
@@ -201,7 +203,8 @@
       ? 'Manipulation: ' + r.manipulation.type + ' at ' + fmt(r.manipulation.poolPrice) +
         ' (' + r.manipulation.candlesAgo + ' candles ago)'
       : 'Manipulation: none detected yet. The bot is watching liquidity pools, not chasing candles.';
-    $('bias').textContent = r.bias ? 'HTF bias: ' + r.bias.bias + ' — ' + r.bias.detail : '';
+    $('bias').textContent = (r.bias ? 'HTF bias: ' + r.bias.bias + ' — ' + r.bias.detail : '') +
+      (r.pdh && r.pdl ? ' · PDH ' + fmt(r.pdh) + ' / PDL ' + fmt(r.pdl) : '');
     $('warnings').innerHTML = (r.warnings || []).map(function (w) {
       return '<div class="warn">⚠ ' + w + '</div>';
     }).join('');

@@ -47,19 +47,22 @@
     });
   }
 
+  var HTF_MAP = { '5m': '15m', '15m': '1h', '1h': '4h' };
+  var MODE_MAP = { '5m': 'SCALP', '15m': 'DAY TRADE', '1h': 'DAY / SWING' };
+
   function analyzeSymbol(symbol, interval) {
+    var htf = HTF_MAP[interval] || '15m';
     return Promise.all([
       fetchKlines(symbol, interval, 200),
-      fetchKlines(symbol, '15m', 200),
+      fetchKlines(symbol, htf, 200),
       fetchKlines(CORRELATED[symbol] || 'BTCUSDT', interval, 200).catch(function () { return null; })
     ]).then(function (data) {
-      return {
-        candles: data[0],
-        result: ICTEngine.analyze({
-          symbol: symbol, candles: data[0], htfCandles: data[1],
-          correlatedCandles: symbol === 'BTCUSDT' ? null : data[2], now: new Date()
-        })
-      };
+      var res = ICTEngine.analyze({
+        symbol: symbol, candles: data[0], htfCandles: data[1],
+        correlatedCandles: symbol === 'BTCUSDT' ? null : data[2], now: new Date()
+      });
+      res.tradeType = MODE_MAP[interval] || 'SCALP';
+      return { candles: data[0], result: res };
     });
   }
 
@@ -187,10 +190,10 @@
     st.textContent = r.status.replace('_', ' ');
     st.className = 'status ' + r.status;
     $('direction').textContent = r.direction
-      ? (r.direction === 'LONG' ? '▲ LONG' : '▼ SHORT') + ' · ' +
+      ? (r.direction === 'LONG' ? '▲ LONG' : '▼ SHORT') + ' (' + (r.tradeType || 'SCALP') + ') · ' +
         r.symbol.replace(/USDT$/, '') + '/USDT.P · price ' + fmt(r.price) +
         (r.leverage ? ' · leverage x' + r.leverage + ' isolated' : '')
-      : r.symbol + ' · price ' + fmt(r.price) + ' · waiting for manipulation';
+      : r.symbol + ' (' + (r.tradeType || 'SCALP') + ') · price ' + fmt(r.price) + ' · waiting for manipulation';
     $('scoreFill').style.width = r.score + '%';
     $('scoreText').textContent = 'Score ' + r.score + ' / 100 · grade ' + r.grade + ' · signal threshold 75';
     $('manipulation').textContent = r.manipulation

@@ -14,10 +14,11 @@ function fmt(n) {
 function pct(n) { return (n >= 0 ? '+' : '') + n.toFixed(2) + '%'; }
 
 function entryMessage(r, ai) {
+  const modeTag = r.tradeType ? ' (' + r.tradeType + ')' : '';
   const lines = [
     '🚨 SIGNAL INCOMING ...',
     '',
-    r.direction === 'LONG' ? '🟢 LONG ENTRY' : '🔴 SHORT ENTRY',
+    (r.direction === 'LONG' ? '🟢 LONG ENTRY' : '🔴 SHORT ENTRY') + modeTag,
     displaySymbol(r.symbol),
     r.direction,
     'ENTRY PRICE: ' + fmt(r.entry),

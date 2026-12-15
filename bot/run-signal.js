@@ -105,8 +105,11 @@ async function runOnce(env, kv) {
       learning.reportMessage(s, adaptation), token);
   }
 
-  // 4) Scan the CryptoBubbles + USDT.P perpetual universe for scalp setups.
-  const interval = env.INTERVAL || '5m';
+  // 4) Scan CryptoBubbles + USDT.P universe for BOTH Scalping (5m/15m) & Day Trade (15m/1h).
+  const modes = [
+    { label: 'SCALP', entryTf: env.INTERVAL || '5m', htf: '15m' },
+    { label: 'DAY TRADE', entryTf: '15m', htf: '1h' }
+  ];
   const universeLimit = +(env.UNIVERSE_LIMIT || 40);
   const maxOpen = +(env.MAX_OPEN_TRADES || 6);
   const maxDaily = +(env.MAX_DAILY_SIGNALS || 6);
@@ -125,23 +128,37 @@ async function runOnce(env, kv) {
     say('Max daily signals reached (' + dailyCount + '/' + maxDaily + ') — waiting for tomorrow.');
   } else {
     const universe = await market.cryptoBubblesUniverse(universeLimit);
-    const btcCorr = await market.klines('BTCUSDT', interval, 200).catch(() => null);
-    say('Scanning ' + universe.length + ' USDT.P perpetuals (' + interval +
-      ' scalp), threshold ' + adaptation.threshold + ', open trades ' + openCount);
+    say('Scanning ' + universe.length + ' CryptoBubbles USDT.P perpetuals (SCALP 5m/15m + DAY TRADE 15m/1h), threshold ' +
+      adaptation.threshold + ', open trades ' + openCount + ', daily ' + dailyCount + '/' + maxDaily);
+    const btcCache = {};
+    for (const m of modes) {
+      btcCache[m.entryTf] = await market.klines('BTCUSDT', m.entryTf, 200).catch(() => null);
+    }
+    const pickedCoins = new Set();
     for (const coin of universe) {
       if (tracker.hasOpenTrade(state.trades, coin.symbol)) continue; // one per coin
       try {
-        const [candles, htf] = await Promise.all([
-          market.klines(coin.symbol, interval, 200),
-          market.klines(coin.symbol, '15m', 200)
+        const [c5, c15, c1h] = await Promise.all([
+          market.klines(coin.symbol, '5m', 200),
+          market.klines(coin.symbol, '15m', 200),
+          market.klines(coin.symbol, '1h', 200)
         ]);
-        const r = analyze({
-          symbol: coin.symbol, candles, htfCandles: htf,
-          correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCorr, now
-        });
-        if ((r.status === 'SIGNAL' || r.status === 'SETUP_FORMING') &&
-            r.score >= adaptation.threshold) {
-          candidates.push(r);
+        const tfMap = { '5m': c5, '15m': c15, '1h': c1h };
+        let best = null;
+        for (const m of modes) {
+          const r = analyze({
+            symbol: coin.symbol, candles: tfMap[m.entryTf], htfCandles: tfMap[m.htf],
+            correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCache[m.entryTf], now
+          });
+          r.tradeType = m.label;
+          if ((r.status === 'SIGNAL' || r.status === 'SETUP_FORMING') &&
+              r.score >= adaptation.threshold && (!best || r.score > best.score)) {
+            best = r;
+          }
+        }
+        if (best && !pickedCoins.has(coin.symbol)) {
+          pickedCoins.add(coin.symbol);
+          candidates.push(best);
         }
       } catch (e) { /* one coin failing never stops the scan */ }
     }
@@ -172,6 +189,7 @@ async function runOnce(env, kv) {
       telegram.entryMessage(r, verdict), token);
     await store.saveSignal({
       symbol: r.symbol, display: market.displaySymbol(r.symbol),
+      tradeType: r.tradeType || 'SCALP',
       status: r.status, direction: r.direction, score: r.score, grade: r.grade,
       entry: r.entry, entryZone: r.entryZone, stopLoss: r.stopLoss,
       takeProfits: r.takeProfits, rr: r.rr, leverage: r.leverage,

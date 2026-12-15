@@ -640,48 +640,19 @@
     ].filter(Boolean).join('\n');
     // Step 1: Send single "SIGNAL INCOMING" message
     tgSendAll('🚨 SIGNAL INCOMING ...', replyMap, function () {
-      // Step 2: Send Signal with Chart Image + Clean Details & store message_id for TP/SL reply
-      renderSignalPngBlob(r, candles, function (blob) {
-        var msgIds = {};
-        var pending = 0;
-        function saveSigRecord() {
-          var entries = loadEntrySignals();
-          entries.push({
-            id: r.symbol + '-' + Date.now(), symbol: r.symbol, direction: r.direction,
-            leverage: lev, entry: r.entry, livePrice: r.price || r.entry,
-            stopLoss: r.stopLoss, takeProfits: r.takeProfits, tp1Hit: false,
-            status: 'RUNNING', roi: 0, tradeType: r.tradeType || 'SCALP',
-            replyIds: Object.keys(msgIds).length ? msgIds : replyMap,
-            openedAt: new Date().toISOString()
-          });
-          saveEntrySignals(entries);
-          renderEntrySignals();
-        }
-        tgGroups.forEach(function (g) {
-          if (g.enabled === false || g.signals === false || !g.chatId) return;
-          pending++;
-          if (blob) {
-            var fd = new FormData();
-            fd.append('chat_id', g.chatId);
-            fd.append('photo', blob, 'signal.png');
-            fd.append('caption', caption.slice(0, 1020));
-            if (replyMap && replyMap[g.chatId]) fd.append('reply_to_message_id', String(replyMap[g.chatId]));
-            fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/sendPhoto', {
-              method: 'POST', body: fd
-            }).then(function (res) { return res.json(); }).then(function (j) {
-              if (j && j.ok && j.result && j.result.message_id) msgIds[g.chatId] = j.result.message_id;
-              else throw new Error('photo fail');
-            }).catch(function () {
-              tgSendAll(caption, replyMap, function (ids) { Object.assign(msgIds, ids); });
-            }).finally(function () { pending--; if (pending === 0) saveSigRecord(); });
-          } else {
-            tgSendAll(caption, replyMap, function (ids) {
-              Object.assign(msgIds, ids);
-              pending--;
-              if (pending === 0) saveSigRecord();
-            });
-          }
+      // Step 2: Send Clean Signal Details text (no image) & store message_id for TP/SL reply
+      tgSendAll(caption, replyMap, function (msgIds) {
+        var entries = loadEntrySignals();
+        entries.push({
+          id: r.symbol + '-' + Date.now(), symbol: r.symbol, direction: r.direction,
+          leverage: lev, entry: r.entry, livePrice: r.price || r.entry,
+          stopLoss: r.stopLoss, takeProfits: r.takeProfits, tp1Hit: false,
+          status: 'RUNNING', roi: 0, tradeType: r.tradeType || 'SCALP',
+          replyIds: Object.keys(msgIds).length ? msgIds : replyMap,
+          openedAt: new Date().toISOString()
         });
+        saveEntrySignals(entries);
+        renderEntrySignals();
       });
     });
   }

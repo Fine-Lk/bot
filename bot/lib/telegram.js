@@ -274,22 +274,9 @@ async function sendPhotoTo(chatId, photoUrl, caption, token, replyToMessageId) {
 async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
   // Step 1: Single "SIGNAL INCOMING" message
   await broadcast(destinations, 'signal', signalIncomingText(), token, replyMap);
-  // Step 2: Chart Image + Clean Details caption (fallback to text if image fails)
-  const caption = entryMessage(r, ai).replace(/^🚨 SIGNAL INCOMING \.\.\.\n\n/, '');
-  const chartUrl = signalChartUrl(r, candles);
-  let sent = 0;
-  const messageIds = {};
-  for (const d of destinations || []) {
-    if (d.enabled === false || d.signals === false) continue;
-    const replyId = replyMap && replyMap[d.chatId] ? replyMap[d.chatId] : undefined;
-    let res = await sendPhotoTo(d.chatId, chartUrl, caption, token, replyId);
-    if (!res) res = await sendTo(d.chatId, caption, token, replyId);
-    if (res) {
-      sent++;
-      if (typeof res === 'number') messageIds[d.chatId] = res;
-    }
-  }
-  return { sent, messageIds };
+  // Step 2: Clean details text message (no image), save messageIds for TP/SL reply
+  const details = entryMessage(r, ai).replace(/^🚨 SIGNAL INCOMING \.\.\.\n\n/, '');
+  return broadcastDetail(destinations, 'signal', details, token, replyMap);
 }
 
 module.exports = {

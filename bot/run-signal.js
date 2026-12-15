@@ -105,19 +105,26 @@ async function runOnce(env, kv) {
       learning.reportMessage(s, adaptation), token);
   }
 
-  // 4) Scan the USDT.P perpetual universe for scalp setups.
+  // 4) Scan the CryptoBubbles + USDT.P perpetual universe for scalp setups.
   const interval = env.INTERVAL || '5m';
   const universeLimit = +(env.UNIVERSE_LIMIT || 40);
-  const maxOpen = +(env.MAX_OPEN_TRADES || 5);
+  const maxOpen = +(env.MAX_OPEN_TRADES || 6);
+  const maxDaily = +(env.MAX_DAILY_SIGNALS || 6);
   const maxNew = +(env.MAX_NEW_SIGNALS_PER_RUN || 3);
+  if (!state.dailySignals || state.dailySignals.date !== slDay) {
+    state.dailySignals = { date: slDay, count: 0 };
+  }
   const openCount = state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length;
+  const dailyCount = state.dailySignals.count;
   let candidates = [];
   if (newsPaused) {
     say('News pause active until ' + state.newsPauseUntil + ' — no new entries.');
   } else if (openCount >= maxOpen) {
     say('Max open virtual trades reached (' + maxOpen + ') — scanning paused for entries.');
+  } else if (dailyCount >= maxDaily) {
+    say('Max daily signals reached (' + dailyCount + '/' + maxDaily + ') — waiting for tomorrow.');
   } else {
-    const universe = await market.perpetualUniverse(universeLimit);
+    const universe = await market.cryptoBubblesUniverse(universeLimit);
     const btcCorr = await market.klines('BTCUSDT', interval, 200).catch(() => null);
     say('Scanning ' + universe.length + ' USDT.P perpetuals (' + interval +
       ' scalp), threshold ' + adaptation.threshold + ', open trades ' + openCount);
@@ -147,7 +154,7 @@ async function runOnce(env, kv) {
     await store.loadAiConfig().catch(() => null)) || ai.configFromEnv(env);
   let opened = 0;
   for (const r of candidates) {
-    if (opened >= maxNew || openCount + opened >= maxOpen) break;
+    if (opened >= maxNew || openCount + opened >= maxOpen || state.dailySignals.count >= maxDaily) break;
     if (tracker.hasOpenTrade(state.trades, r.symbol)) continue;
     let verdict = null;
     if (aiConfig) {
@@ -159,6 +166,7 @@ async function runOnce(env, kv) {
     }
     const trade = tracker.openTrade(r, now);
     state.trades.push(trade);
+    state.dailySignals.count++;
     opened++;
     await telegram.broadcast(destinations, 'signal',
       telegram.entryMessage(r, verdict), token);

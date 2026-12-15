@@ -1,18 +1,21 @@
-/* Dashboard logic: free public market data (Binance), ICT engine in-browser,
-   candlestick chart with ICT levels, 4-market watchlist, signals journaled
-   to Firestore (project trading-bot-f8868) when reachable. */
+/* Dashboard logic: free public market data (CryptoBubbles + Binance USDT.P),
+   ICT engine in-browser, candlestick chart with ICT levels, watchlist,
+   Firebase Auth protected journal and settings (project botfire-a4710). */
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var FAPI = 'https://fapi.binance.com';
+  var BUBBLES_URL = 'https://cryptobubbles.net/backend/data/bubbles1000.usd.json';
   var CORRELATED = { BTCUSDT: 'ETHUSDT' };
-  var db = null, lastCandles = null, lastResult = null;
+  var db = null, auth = null, lastCandles = null, lastResult = null, started = false;
+  var qrSessionCode = null, lastTgTokenMem = '';
 
   try {
     if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey &&
         window.FIREBASE_CONFIG.apiKey.indexOf('PASTE') !== 0 && window.firebase) {
       firebase.initializeApp(window.FIREBASE_CONFIG);
       db = firebase.firestore();
+      auth = firebase.auth ? firebase.auth() : null;
     }
   } catch (e) { console.warn('Firebase not connected:', e.message); }
   $('firebaseState').textContent = db
@@ -226,19 +229,42 @@
   function scanWatchlist() {
     var interval = $('interval').value;
     Promise.all([
+      fetch(BUBBLES_URL).then(function (r) { return r.json(); }).catch(function () { return null; }),
       fetch(FAPI + '/fapi/v1/exchangeInfo').then(function (r) { return r.json(); }),
       fetch(FAPI + '/fapi/v1/ticker/24hr').then(function (r) { return r.json(); })
     ]).then(function (data) {
-      var valid = {};
-      data[0].symbols.forEach(function (x) {
+      var bubblesRaw = data[0], valid = {}, tickerMap = {};
+      data[1].symbols.forEach(function (x) {
         if (x.contractType === 'PERPETUAL' && x.quoteAsset === 'USDT' && x.status === 'TRADING') {
           valid[x.symbol] = true;
         }
       });
-      var top = data[1]
-        .filter(function (t) { return valid[t.symbol] && +t.quoteVolume >= 20000000; })
-        .sort(function (a, b) { return +b.quoteVolume - +a.quoteVolume; })
-        .slice(0, 12).map(function (t) { return t.symbol; });
+      data[2].forEach(function (t) { tickerMap[t.symbol] = t; });
+      var top = [];
+      var rows = Array.isArray(bubblesRaw) ? bubblesRaw : (bubblesRaw && bubblesRaw.value) || [];
+      if (rows.length) {
+        var seen = {}, picked = [];
+        rows.forEach(function (c) {
+          if (!c || c.stable || !c.symbols || !c.symbols.binance) return;
+          if (c.symbols.binance.slice(-5) !== '_USDT') return;
+          var sym = c.symbols.binance.replace('_', '');
+          if (seen[sym] || !valid[sym]) return;
+          var t = tickerMap[sym];
+          if (!t || +t.quoteVolume < 15000000) return;
+          seen[sym] = true;
+          var p = c.performance || {};
+          var mom = Math.abs(p.min15 || 0) * 2 + Math.abs(p.hour || 0) + Math.abs(p.min5 || 0);
+          picked.push({ sym: sym, mom: mom, vol: +t.quoteVolume });
+        });
+        picked.sort(function (a, b) { return (b.mom - a.mom) || (b.vol - a.vol); });
+        top = picked.slice(0, 12).map(function (x) { return x.sym; });
+      }
+      if (!top.length) {
+        top = data[2]
+          .filter(function (t) { return valid[t.symbol] && +t.quoteVolume >= 20000000; })
+          .sort(function (a, b) { return +b.quoteVolume - +a.quoteVolume; })
+          .slice(0, 12).map(function (t) { return t.symbol; });
+      }
       return Promise.all(top.map(function (sym) {
         return analyzeSymbol(sym, interval)
           .then(function (out) { return out.result; })
@@ -459,6 +485,7 @@
   $('tgTokenSave').addEventListener('click', function () {
     var token = $('tgToken').value.trim();
     if (!token) { $('tgTokenStatus').textContent = 'Paste the bot token first.'; return; }
+    lastTgTokenMem = token;
     if (!db) { $('tgTokenStatus').textContent = 'Firebase not connected.'; return; }
     db.collection('settings').doc('telegramSecret').set({
       token: token, updatedAt: new Date().toISOString()
@@ -469,13 +496,106 @@
     }).catch(function (e) { $('tgTokenStatus').textContent = 'Save failed: ' + e.message; });
   });
 
-  function tickClocks() {
-    var kz = ICTEngine.killZone(new Date());
-    $('slTime').textContent = kz.sriLankaTime;
-    $('nyTime').textContent = kz.newYorkTime;
-    $('kzName').textContent = kz.inKillZone ? kz.active.join(' + ') : 'Outside kill zone';
-    $('kzClock').className = 'clock' + (kz.inKillZone ? ' live' : '');
+  $('tgQrBtn').addEventListener('click', function () {
+    var token = $('tgToken').value.trim() || lastTgTokenMem;
+    if (!token) {
+      $('tgQrStatus').textContent = 'Paste your Bot Token above first (in memory) to generate its QR link.';
+      return;
+    }
+    lastTgTokenMem = token;
+    $('tgQrStatus').textContent = 'Fetching bot username…';
+    fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/getMe')
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok || !j.result || !j.result.username) {
+          throw new Error(j.description || 'Invalid bot token');
+        }
+        qrSessionCode = 'link_' + Math.random().toString(36).slice(2, 10);
+        var mode = $('tgQrMode').value;
+        var param = mode === 'group' ? 'startgroup' : 'start';
+        var url = 'https://t.me/' + j.result.username + '?' + param + '=' + qrSessionCode;
+        if (window.qrcode) {
+          var qr = window.qrcode(0, 'M');
+          qr.addData(url);
+          qr.make();
+          $('tgQrBox').innerHTML = qr.createSvgTag(4, 0);
+        } else {
+          $('tgQrBox').innerHTML = '<a href="' + url + '" target="_blank" style="color:#000">' + url + '</a>';
+        }
+        $('tgQrWrap').style.display = 'block';
+        $('tgQrHint').textContent = 'Scan with Telegram (@' + j.result.username + '), tap Start / add to group, then click Verify Scan.';
+        $('tgQrStatus').textContent = 'QR ready for @' + j.result.username;
+      }).catch(function (e) {
+        $('tgQrStatus').textContent = 'QR failed: ' + e.message;
+      });
+  });
+
+  $('tgQrVerify').addEventListener('click', function () {
+    var token = $('tgToken').value.trim() || lastTgTokenMem;
+    if (!token || !qrSessionCode) {
+      $('tgQrStatus').textContent = 'Generate QR and scan it on Telegram first.';
+      return;
+    }
+    $('tgQrStatus').textContent = 'Checking Telegram updates…';
+    fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/getUpdates?limit=30')
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) throw new Error(j.description || 'getUpdates failed');
+        var updates = (j.result || []).slice().reverse();
+        var match = null;
+        for (var i = 0; i < updates.length; i++) {
+          var u = updates[i];
+          var msg = u.message || u.channel_post || (u.my_chat_member && u.my_chat_member.chat ? { chat: u.my_chat_member.chat, text: '' } : null);
+          if (!msg || !msg.chat) continue;
+          if ((msg.text && msg.text.indexOf(qrSessionCode) >= 0) || u.my_chat_member) {
+            match = msg.chat;
+            break;
+          }
+        }
+        if (!match) {
+          $('tgQrStatus').textContent = 'No scan detected yet. Open the QR in Telegram, tap Start / select group, then click Verify Scan again.';
+          return;
+        }
+        $('tgChatId').value = String(match.id);
+        $('tgName').value = match.title || match.username || match.first_name || 'Telegram Chat';
+        $('tgQrStatus').textContent = 'Linked! Chat ID ' + match.id + ' filled above — click "Add Telegram group" to save.';
+      }).catch(function (e) {
+        $('tgQrStatus').textContent = 'Verify failed: ' + e.message;
+      });
+  });
+
+  function startApp() {
+    if (started) return;
+    started = true;
+    tickClocks();
+    setInterval(tickClocks, 20000);
+    renderJournal();
+    loadPanels();
+    loadGroups();
+    setInterval(loadPanels, 120000);
+    scan();
+    scanWatchlist();
+    setInterval(scan, 60000);
+    setInterval(scanWatchlist, 300000);
   }
+
+  function doLogin() {
+    if (!auth) { $('loginErr').textContent = 'Firebase Auth unavailable.'; return; }
+    var email = $('loginEmail').value.trim(), pass = $('loginPass').value;
+    if (!email || !pass) { $('loginErr').textContent = 'Enter email and password.'; return; }
+    $('loginErr').textContent = 'Signing in…';
+    auth.signInWithEmailAndPassword(email, pass).then(function () {
+      $('loginErr').textContent = '';
+      $('loginPass').value = '';
+    }).catch(function (e) {
+      $('loginErr').textContent = e.message;
+    });
+  }
+  $('loginBtn').addEventListener('click', doLogin);
+  $('loginPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') doLogin(); });
+  $('logoutBtn').addEventListener('click', function () {
+    if (auth) auth.signOut();
+  });
 
   $('scanBtn').addEventListener('click', function () { scan(); scanWatchlist(); });
   $('symbol').addEventListener('change', scan);
@@ -483,14 +603,21 @@
   $('notifyBtn').addEventListener('click', function () {
     if (window.Notification) Notification.requestPermission();
   });
-  tickClocks();
-  setInterval(tickClocks, 20000);
-  renderJournal();
-  loadPanels();
-  loadGroups();
-  setInterval(loadPanels, 120000);
-  scan();
-  scanWatchlist();
-  setInterval(scan, 60000);
-  setInterval(scanWatchlist, 300000);
+
+  if (auth) {
+    auth.onAuthStateChanged(function (user) {
+      if (user) {
+        $('authGate').style.display = 'none';
+        $('appShell').style.display = 'block';
+        startApp();
+      } else {
+        $('appShell').style.display = 'none';
+        $('authGate').style.display = 'block';
+      }
+    });
+  } else {
+    $('authGate').style.display = 'none';
+    $('appShell').style.display = 'block';
+    startApp();
+  }
 })();

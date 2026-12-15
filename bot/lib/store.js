@@ -5,7 +5,7 @@
      bot/settings.json or TELEGRAM_CHAT_ID env.
    - Cloudflare KV — free cloud mode without GitHub.
    State: { trades: [], seenNews: [], newsPauseUntil: null, lastReportDay: '' } */
-const EMPTY = () => ({ trades: [], seenNews: [], newsPauseUntil: null, lastReportDay: '' });
+const EMPTY = () => ({ trades: [], seenNews: [], newsPauseUntil: null, lastReportDay: '', dailySignals: { date: '', count: 0 } });
 
 function envDestinations(env) {
   const ids = (env.TELEGRAM_CHAT_IDS || env.TELEGRAM_CHAT_ID || '')

@@ -1,45 +1,43 @@
 rules_version = '2';
-// Firebase Spark (free). The runner (GitHub private repo / PC) writes with a
-// service account, which bypasses these rules. Dashboard reads the journal,
-// open virtual trades, news and learning stats, and manages Telegram groups
-// in settings/telegram. NOTE: until Firebase Auth is added (Phase 4), anyone
-// with the dashboard link could edit the Telegram group list — the bot token
-// itself stays in GitHub Secrets, so worst case is signals going to an extra
-// group. Add Auth before sharing the dashboard publicly.
+// Firebase Spark (free) with Firebase Authentication required for all web access.
+// The backend runner (service account) bypasses these rules.
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isAuthed() {
+      return request.auth != null;
+    }
+
     match /signals/{id} {
-      allow read: if true;
-      allow create: if request.resource.data.keys().hasAll(['symbol', 'status', 'score']);
+      allow read: if isAuthed();
+      allow create: if isAuthed() && request.resource.data.keys().hasAll(['symbol', 'status', 'score']);
       allow update, delete: if false;
     }
     match /settings/telegram {
-      allow read, write: if true;
+      allow read, write: if isAuthed();
     }
-    // API keys entered inside the website: the dashboard can WRITE them,
-    // nobody can READ them back through the web. Only the runner (service
-    // account, bypasses rules) reads them. Status docs hold no secrets.
+    // API keys entered inside the website: authenticated user can WRITE them,
+    // nobody can READ them back through the web. Only the runner reads them.
     match /settings/ai {
       allow read: if false;
-      allow write: if true;
+      allow write: if isAuthed();
     }
     match /settings/telegramSecret {
       allow read: if false;
-      allow write: if true;
+      allow write: if isAuthed();
     }
     match /settings/aiStatus {
-      allow read, write: if true;
+      allow read, write: if isAuthed();
     }
     match /botState/{id} {
-      allow read: if true;
+      allow read: if isAuthed();
       allow write: if false;
     }
     match /news/{id} {
-      allow read: if true;
+      allow read: if isAuthed();
       allow write: if false;
     }
     match /learningStats/{id} {
-      allow read: if true;
+      allow read: if isAuthed();
       allow write: if false;
     }
     match /{document=**} {

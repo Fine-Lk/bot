@@ -69,22 +69,44 @@
   .phase{border-left:3px solid var(--accent);padding:4px 0 4px 14px;margin-bottom:16px}
   .phase h3{font-size:16px;margin-bottom:6px}
   footer{margin-top:18px}
+  .auth-gate{max-width:420px;margin:64px auto;background:rgba(17,23,42,.95);border:1px solid var(--border);border-radius:20px;padding:28px;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+  .auth-gate h2{font-size:20px;margin-bottom:6px;text-transform:none;letter-spacing:0;color:var(--text)}
+  .auth-gate input{width:100%;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:12px 14px;font-size:14px}
+  .qr-box{background:#fff;padding:12px;border-radius:12px;display:inline-block;margin:8px 0}
 </style>
 </head>
 <body>
-<div class="wrap">
+<div id="authGate" class="auth-gate">
+  <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px">
+    <div class="logo">ICT</div>
+    <div>
+      <h2>ICT Signal Bot</h2>
+      <div class="sub">Protected Dashboard · Sign in required</div>
+    </div>
+  </div>
+  <p class="muted" style="margin-bottom:14px">Sign in with your authorized Firebase account to access live CryptoBubbles + ICT signals, virtual trades, and API settings.</p>
+  <div style="display:grid;gap:10px">
+    <input id="loginEmail" type="email" placeholder="Email address" autocomplete="username">
+    <input id="loginPass" type="password" placeholder="Password" autocomplete="current-password">
+    <button class="btn primary" id="loginBtn">Sign In</button>
+    <div class="muted" id="loginErr" style="color:var(--red)"></div>
+  </div>
+</div>
+
+<div class="wrap" id="appShell" style="display:none">
   <header>
     <div class="brand">
       <div class="logo">ICT</div>
       <div>
         <h1>ICT <span>Signal Bot</span></h1>
-        <div class="sub">Manipulation hunter · Firebase project <b>trading-bot-f8868</b> · free plan</div>
+        <div class="sub">Manipulation hunter · CryptoBubbles + USDT.P · Max 6/day · Firebase <b>botfire-a4710</b></div>
       </div>
     </div>
     <div class="clocks">
       <div class="clock"><b id="slTime">--:--</b><small>SRI LANKA</small></div>
       <div class="clock"><b id="nyTime">--:--</b><small>NEW YORK</small></div>
       <div class="clock" id="kzClock"><b id="kzName" style="font-size:13px;padding-top:3px">—</b><small>KILL ZONE</small></div>
+      <button class="btn" id="logoutBtn" style="padding:8px 14px;font-size:12px">Sign Out</button>
     </div>
   </header>
 
@@ -325,6 +347,22 @@
           <button class="btn primary" id="tgTokenSave">Save bot token in website</button>
           <span class="muted" id="tgTokenStatus"></span>
         </div>
+        <div style="display:grid;gap:10px;margin-top:18px;border-top:1px solid var(--border);padding-top:16px">
+          <label class="muted"><b>Telegram QR Access</b> — scan with Telegram on your phone to link a chat or add the bot to a group, then verify.</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <select id="tgQrMode" style="flex:1;min-width:140px">
+              <option value="chat">Link Private Chat (DM)</option>
+              <option value="group">Add Bot to Group</option>
+            </select>
+            <button class="btn" id="tgQrBtn">Generate QR</button>
+            <button class="btn primary" id="tgQrVerify">Verify Scan</button>
+          </div>
+          <div id="tgQrWrap" style="display:none;text-align:center">
+            <div id="tgQrBox" class="qr-box"></div>
+            <div class="muted" id="tgQrHint" style="font-size:12px"></div>
+          </div>
+          <span class="muted" id="tgQrStatus"></span>
+        </div>
       </div>
       <div class="card">
         <h2>AI model (approve / veto layer)</h2>
@@ -355,7 +393,9 @@
   </footer>
 </div>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <script src="js/firebase-config.js"></script>
 <script src="js/ict-engine.js"></script>
 <script src="js/app.js"></script>

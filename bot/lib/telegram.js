@@ -123,46 +123,79 @@ function dailyScheduleMessage(now) {
 function preSignalMessage(r) {
   const modeTag = r.tradeType ? ' (' + r.tradeType + ')' : '';
   return [
-    '⏳ PRE-SIGNAL ALERT (~5 MIN BEFORE ENTRY)',
+    "⏳ PRE-SIGNAL ALERT (DON'T ENTER)",
     '',
-    displaySymbol(r.symbol) + ' — ' + r.direction + modeTag + ' SETUP FORMING',
-    'CURRENT PRICE: ' + fmt(r.price),
-    'WATCH ENTRY ZONE: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)),
-    'PLANNED SL: ' + fmt(r.stopLoss) + ' · TP1: ' + fmt(r.takeProfits[0]),
-    'SCORE: ' + r.score + '/100 (' + r.grade + ') · LEVERAGE: x' + r.leverage,
+    displaySymbol(r.symbol),
+    r.direction + modeTag,
+    'LEVERAGE: x' + r.leverage,
+    'Current Price: ' + fmt(r.price),
+    'Watch Zone: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)),
+    'SL: ' + fmt(r.stopLoss),
+    'TP 1: ' + fmt(r.takeProfits[0]),
+    'TP 2: ' + fmt(r.takeProfits[1]),
+    'SCORE: ' + r.score + '/100 (' + r.grade + ')',
     '',
-    'Prepare now — full entry signal will fire if price taps the zone.'
+    "Wait for price to tap Watch Zone — DO NOT ENTER until entry signal confirms."
   ].join('\n');
 }
 
-async function sendTo(chatId, text, token) {
+function entryMissedMessage(w, priceNow, reason) {
+  return [
+    '⚠️ ENTRY MISSED — DO NOT ENTER',
+    '',
+    displaySymbol(w.symbol) + ' (' + w.direction + (w.tradeType ? ' · ' + w.tradeType : '') + ')',
+    'Reason: ' + reason,
+    'Current Price: ' + fmt(priceNow),
+    'Watch Zone was: ' + (w.entryZone ? fmt(w.entryZone.low) + ' – ' + fmt(w.entryZone.high) : fmt(w.entry)),
+    '',
+    '❌ Entry Missing — do not chase this trade!'
+  ].join('\n');
+}
+
+async function sendTo(chatId, text, token, replyToMessageId) {
   token = token || (typeof process !== 'undefined' && process.env
     ? process.env.TELEGRAM_BOT_TOKEN : null);
   if (!token || !chatId) return false;
+  const payload = { chat_id: chatId, text, disable_web_page_preview: true };
+  if (replyToMessageId) payload.reply_to_message_id = replyToMessageId;
   const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true })
+    body: JSON.stringify(payload)
   });
   if (!r.ok) {
     const body = await r.text().catch(() => '');
     console.error('Telegram send failed for', chatId, r.status, body.slice(0, 200));
     return false;
   }
-  return true;
+  try {
+    const j = await r.json();
+    return (j && j.result && j.result.message_id) ? j.result.message_id : true;
+  } catch (e) { return true; }
 }
 
 /* destinations: [{chatId, name, signals, news, updates}] from dashboard
    settings; kind filters which toggles apply. */
-async function broadcast(destinations, kind, text, token) {
+async function broadcastDetail(destinations, kind, text, token, replyMap) {
   let sent = 0;
+  const messageIds = {};
   for (const d of destinations || []) {
     if (d.enabled === false) continue;
     if (kind === 'signal' && d.signals === false) continue;
     if (kind === 'news' && d.news === false) continue;
     if (kind === 'update' && d.updates === false) continue;
-    if (await sendTo(d.chatId, text, token)) sent++;
+    const replyId = replyMap && replyMap[d.chatId] ? replyMap[d.chatId] : undefined;
+    const res = await sendTo(d.chatId, text, token, replyId);
+    if (res) {
+      sent++;
+      if (typeof res === 'number') messageIds[d.chatId] = res;
+    }
   }
-  return sent;
+  return { sent, messageIds };
+}
+
+async function broadcast(destinations, kind, text, token, replyMap) {
+  const res = await broadcastDetail(destinations, kind, text, token, replyMap);
+  return res.sent;
 }
 
 function storageAlertMessage(st) {
@@ -179,6 +212,6 @@ function storageAlertMessage(st) {
 
 module.exports = {
   entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage,
-  dailyScheduleMessage, preSignalMessage, storageAlertMessage,
-  sendTo, broadcast, fmt, pct
+  dailyScheduleMessage, preSignalMessage, entryMissedMessage, storageAlertMessage,
+  sendTo, broadcast, broadcastDetail, fmt, pct
 };

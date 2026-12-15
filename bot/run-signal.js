@@ -124,18 +124,65 @@ async function runOnce(env, kv) {
       learning.reportMessage(s, adaptation), token);
   }
 
+  if (!state.dailySignals || state.dailySignals.date !== slDay) {
+    state.dailySignals = { date: slDay, count: 0 };
+  }
+  const maxOpen = +(env.MAX_OPEN_TRADES || 6);
+  const maxDaily = +(env.MAX_DAILY_SIGNALS || 6);
+  const maxNew = +(env.MAX_NEW_SIGNALS_PER_RUN || 3);
+
+  // 2b) Follow active Pre-Signal Watches (DON'T ENTER -> ENTER NOW vs ENTRY MISSED).
+  state.pendingPreAlerts = state.pendingPreAlerts || [];
+  const nextPreWatches = [];
+  for (const w of state.pendingPreAlerts) {
+    try {
+      const price = await market.price(w.symbol);
+      const long = w.direction === 'LONG';
+      const tp1 = w.takeProfits && w.takeProfits[0];
+      const hitTpBeforeEntry = tp1 && (long ? price >= tp1 : price <= tp1);
+      const hitSlBeforeEntry = w.stopLoss && (long ? price <= w.stopLoss : price >= w.stopLoss);
+      const inZone = w.entryZone && price >= w.entryZone.low && price <= w.entryZone.high;
+      const ageMin = (now.getTime() - new Date(w.createdAt).getTime()) / 60000;
+      const maxMin = w.tradeType === 'DAY TRADE' ? 180 : 60;
+      if (hitTpBeforeEntry) {
+        await telegram.broadcast(destinations, 'signal',
+          telegram.entryMissedMessage(w, price, 'TP1 hit before tapping Watch Zone — Entry Missing!'),
+          token, w.replyIds);
+        say('PRE-ALERT MISSED (TP1 hit): ' + w.symbol);
+      } else if (hitSlBeforeEntry) {
+        await telegram.broadcast(destinations, 'signal',
+          telegram.entryMissedMessage(w, price, 'SL / invalidation breached before entry — cancelled.'),
+          token, w.replyIds);
+        say('PRE-ALERT INVALIDATED: ' + w.symbol);
+      } else if (inZone) {
+        const curOpen = state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length;
+        if (!newsPaused && curOpen < maxOpen && state.dailySignals.count < maxDaily && !tracker.hasOpenTrade(state.trades, w.symbol)) {
+          const sigObj = { ...w, price, status: 'SIGNAL' };
+          const trade = tracker.openTrade(sigObj, now);
+          state.trades.push(trade);
+          state.dailySignals.count++;
+          await telegram.broadcast(destinations, 'signal',
+            telegram.entryMessage(sigObj, null), token, w.replyIds);
+          say('PRE-ALERT TRIGGERED ENTRY: ' + w.symbol + ' ' + w.direction);
+        }
+      } else if (ageMin > maxMin) {
+        await telegram.broadcast(destinations, 'signal',
+          telegram.entryMissedMessage(w, price, 'Watch window expired before tapping entry zone (Entry Missing).'),
+          token, w.replyIds);
+        say('PRE-ALERT EXPIRED: ' + w.symbol);
+      } else {
+        nextPreWatches.push(w);
+      }
+    } catch (e) { nextPreWatches.push(w); }
+  }
+  state.pendingPreAlerts = nextPreWatches;
+
   // 4) Scan CryptoBubbles + USDT.P universe for BOTH Scalping (5m/15m) & Day Trade (15m/1h).
   const modes = [
     { label: 'SCALP', entryTf: env.INTERVAL || '5m', htf: '15m' },
     { label: 'DAY TRADE', entryTf: '15m', htf: '1h' }
   ];
   const universeLimit = +(env.UNIVERSE_LIMIT || 40);
-  const maxOpen = +(env.MAX_OPEN_TRADES || 6);
-  const maxDaily = +(env.MAX_DAILY_SIGNALS || 6);
-  const maxNew = +(env.MAX_NEW_SIGNALS_PER_RUN || 3);
-  if (!state.dailySignals || state.dailySignals.date !== slDay) {
-    state.dailySignals = { date: slDay, count: 0 };
-  }
   const openCount = state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length;
   const dailyCount = state.dailySignals.count;
   let candidates = [];
@@ -198,11 +245,19 @@ async function runOnce(env, kv) {
     const hourKey = now.toISOString().slice(0, 13);
     for (const pre of preAlerts.slice(0, 3)) {
       const pKey = pre.symbol + '|' + pre.direction + '|' + hourKey;
-      if (state.preAlerts[pKey]) continue;
+      if (state.preAlerts[pKey] || state.pendingPreAlerts.some(w => w.symbol === pre.symbol)) continue;
       state.preAlerts[pKey] = now.toISOString();
-      await telegram.broadcast(destinations, 'signal',
+      const sentInfo = await telegram.broadcastDetail(destinations, 'signal',
         telegram.preSignalMessage(pre), token);
-      say('5-MIN PRE-ALERT: ' + pre.symbol + ' ' + pre.direction + ' (' + pre.tradeType + ')');
+      state.pendingPreAlerts.push({
+        symbol: pre.symbol, direction: pre.direction, tradeType: pre.tradeType,
+        entry: pre.entry, entryZone: pre.entryZone, stopLoss: pre.stopLoss,
+        takeProfits: pre.takeProfits, rr: pre.rr, leverage: pre.leverage,
+        score: pre.score, grade: pre.grade, manipulation: pre.manipulation,
+        killZone: pre.killZone, replyIds: sentInfo.messageIds,
+        createdAt: now.toISOString()
+      });
+      say('PRE-SIGNAL ALERT (DONT ENTER): ' + pre.symbol + ' ' + pre.direction + ' (' + pre.tradeType + ')');
     }
     candidates.sort((a, b) => b.score - a.score);
     say('Candidates over threshold: ' + candidates.length + ' · Pre-alerts: ' + preAlerts.length);

@@ -88,6 +88,7 @@
     $('updated').textContent = '● LIVE ' + symbol.replace(/USDT$/, '') + '/USDT.P · ' + fmt(cur.close);
     $('updated').style.color = cur.close >= cur.open ? 'var(--green)' : 'var(--red)';
     updateTvLiteBar(cur);
+    checkPreWatches(symbol, cur.close);
     var nowMs = Date.now();
     if (nowMs - lastLiveAnalyzeAt >= 2000) {
       lastLiveAnalyzeAt = nowMs;
@@ -420,6 +421,68 @@
         '<span class="muted">' + new Date(s.time).toLocaleString() + '</span></li>';
     }).join('');
   }
+  function loadPreWatches() {
+    try { return JSON.parse(localStorage.getItem('ictPreWatches') || '[]'); } catch (e) { return []; }
+  }
+  function savePreWatches(list) {
+    try { localStorage.setItem('ictPreWatches', JSON.stringify(list.slice(-30))); } catch (e) {}
+  }
+  function tgSendAll(text, replyMap, onDone) {
+    var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
+    if (!token || !tgGroups || !tgGroups.length) return;
+    var msgIds = {};
+    var pending = 0;
+    tgGroups.forEach(function (g) {
+      if (g.enabled === false || g.signals === false || !g.chatId) return;
+      pending++;
+      var payload = { chat_id: g.chatId, text: text, disable_web_page_preview: true };
+      if (replyMap && replyMap[g.chatId]) payload.reply_to_message_id = replyMap[g.chatId];
+      fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/sendMessage', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j && j.ok && j.result && j.result.message_id) msgIds[g.chatId] = j.result.message_id;
+      }).catch(function () {}).finally(function () {
+        pending--;
+        if (pending === 0 && onDone) onDone(msgIds);
+      });
+    });
+  }
+
+  function checkPreWatches(symbol, priceNow) {
+    var watches = loadPreWatches();
+    if (!watches.length) return;
+    var changed = false;
+    var keep = [];
+    watches.forEach(function (w) {
+      if (w.symbol !== symbol) { keep.push(w); return; }
+      var long = w.direction === 'LONG';
+      var tp1 = w.takeProfits && w.takeProfits[0];
+      var hitTp = tp1 && (long ? priceNow >= tp1 : priceNow <= tp1);
+      var hitSl = w.stopLoss && (long ? priceNow <= w.stopLoss : priceNow >= w.stopLoss);
+      var inZone = w.entryZone && priceNow >= w.entryZone.low && priceNow <= w.entryZone.high;
+      var ageMin = (Date.now() - w.createdAt) / 60000;
+      var maxMin = (w.tradeType || '').indexOf('DAY') >= 0 ? 180 : 60;
+      var symDisp = w.symbol.replace(/USDT$/, '') + '/USDT.P';
+      if (hitTp) {
+        changed = true;
+        tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: TP1 (' + fmt(tp1) + ') hit before tapping Watch Zone — Entry Missing!\nCurrent Price: ' + fmt(priceNow) + '\n\n❌ Entry Missing — do not chase!', w.replyIds);
+      } else if (hitSl) {
+        changed = true;
+        tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: SL (' + fmt(w.stopLoss) + ') breached before entry — setup cancelled.\nCurrent Price: ' + fmt(priceNow), w.replyIds);
+      } else if (inZone) {
+        changed = true;
+        tgSendAll('🚨 SIGNAL INCOMING ... (ENTER NOW)\n\n' + (long ? '🟢 LONG ENTRY' : '🔴 SHORT ENTRY') + ' (' + (w.tradeType || 'SCALP') + ')\n' + symDisp + '\n' + w.direction + '\nENTRY PRICE: ' + fmt(w.entry) + '\nSTOP LOSS: ' + fmt(w.stopLoss) + '\nTP 1: ' + fmt(w.takeProfits[0]) + '\nTP 2: ' + fmt(w.takeProfits[1]) + '\n\nLEVERAGE: x' + (w.leverage || 10) + ' (isolated)\nSCORE: ' + w.score + '/100 (' + w.grade + ') · RR 1:' + (w.rr || 2), w.replyIds);
+      } else if (ageMin > maxMin) {
+        changed = true;
+        tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: Entry Missing (watch expired before tapping zone).\nCurrent Price: ' + fmt(priceNow), w.replyIds);
+      } else {
+        keep.push(w);
+      }
+    });
+    if (changed) savePreWatches(keep);
+  }
+
   function sendLiveTelegram(r) {
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
     if (!token || !tgGroups || !tgGroups.length) return;
@@ -430,16 +493,37 @@
     sentMap[tgKey] = 1;
     localStorage.setItem('ictSentTg', JSON.stringify(sentMap));
     var symDisp = r.symbol.replace(/USDT$/, '') + '/USDT.P';
-    var text = r.status === 'SETUP_FORMING'
-      ? '⏳ PRE-SIGNAL ALERT (~5 MIN BEFORE ENTRY)\n\n' + symDisp + ' — ' + r.direction + ' (' + (r.tradeType || 'SCALP') + ')\nCURRENT PRICE: ' + fmt(r.price) + '\nWATCH ZONE: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)) + '\nPLANNED SL: ' + fmt(r.stopLoss) + ' · TP1: ' + fmt(r.takeProfits[0]) + '\nSCORE: ' + r.score + '/100 (' + r.grade + ') · LEVERAGE: x' + (r.leverage || 10)
-      : '🚨 SIGNAL INCOMING ...\n\n' + (r.direction === 'LONG' ? '🟢 LONG ENTRY' : '🔴 SHORT ENTRY') + ' (' + (r.tradeType || 'SCALP') + ')\n' + symDisp + '\n' + r.direction + '\nENTRY PRICE: ' + fmt(r.entry) + '\nSTOP LOSS: ' + fmt(r.stopLoss) + '\nTP 1: ' + fmt(r.takeProfits[0]) + '\nTP 2: ' + fmt(r.takeProfits[1]) + '\n\nLEVERAGE: x' + (r.leverage || 10) + ' (isolated)\nSCORE: ' + r.score + '/100 (' + r.grade + ') · RR 1:' + r.rr;
-    tgGroups.forEach(function (g) {
-      if (g.enabled === false || g.signals === false || !g.chatId) return;
-      fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/sendMessage', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: g.chatId, text: text })
-      }).catch(function () {});
-    });
+    if (r.status === 'SETUP_FORMING') {
+      var preText = [
+        "⏳ PRE-SIGNAL ALERT (DON'T ENTER)", '',
+        symDisp,
+        r.direction + ' (' + (r.tradeType || 'SCALP') + ')',
+        'LEVERAGE: x' + (r.leverage || 10),
+        'Current Price: ' + fmt(r.price),
+        'Watch Zone: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)),
+        'SL: ' + fmt(r.stopLoss),
+        'TP 1: ' + fmt(r.takeProfits[0]),
+        'TP 2: ' + fmt(r.takeProfits[1]),
+        'SCORE: ' + r.score + '/100 (' + r.grade + ')', '',
+        "Wait for price to tap Watch Zone — DO NOT ENTER until entry signal confirms."
+      ].join('\n');
+      tgSendAll(preText, null, function (msgIds) {
+        var watches = loadPreWatches().filter(function (w) { return w.symbol !== r.symbol; });
+        watches.push({
+          symbol: r.symbol, direction: r.direction, tradeType: r.tradeType,
+          entry: r.entry, entryZone: r.entryZone, stopLoss: r.stopLoss,
+          takeProfits: r.takeProfits, rr: r.rr, leverage: r.leverage,
+          score: r.score, grade: r.grade, replyIds: msgIds, createdAt: Date.now()
+        });
+        savePreWatches(watches);
+      });
+    } else {
+      var watches = loadPreWatches();
+      var match = watches.filter(function (w) { return w.symbol === r.symbol; })[0];
+      var sigText = '🚨 SIGNAL INCOMING ...\n\n' + (r.direction === 'LONG' ? '🟢 LONG ENTRY' : '🔴 SHORT ENTRY') + ' (' + (r.tradeType || 'SCALP') + ')\n' + symDisp + '\n' + r.direction + '\nENTRY PRICE: ' + fmt(r.entry) + '\nSTOP LOSS: ' + fmt(r.stopLoss) + '\nTP 1: ' + fmt(r.takeProfits[0]) + '\nTP 2: ' + fmt(r.takeProfits[1]) + '\n\nLEVERAGE: x' + (r.leverage || 10) + ' (isolated)\nSCORE: ' + r.score + '/100 (' + r.grade + ') · RR 1:' + r.rr;
+      tgSendAll(sigText, match ? match.replyIds : null);
+      if (match) savePreWatches(watches.filter(function (w) { return w.symbol !== r.symbol; }));
+    }
   }
 
   function recordSignal(r) {
@@ -653,7 +737,11 @@
           window.scrollTo({ top: 0, behavior: 'smooth' });
         });
       });
-      results.forEach(function (r) { if (r) recordSignal(r); });
+      results.forEach(function (r) {
+        if (!r) return;
+        checkPreWatches(r.symbol, r.price);
+        recordSignal(r);
+      });
     }).catch(function () {
       $('watchlist').innerHTML = '<tr><td colspan="6" class="muted">Scanner data unavailable.</td></tr>';
     });

@@ -5,31 +5,35 @@ const FEEDS = [
   { source: 'Cointelegraph', url: 'https://cointelegraph.com/rss' },
   { source: 'Decrypt', url: 'https://decrypt.co/feed' }
 ];
-const VERY_HIGH_IMPACT = [
-  'fomc', 'federal reserve', 'fed ', 'interest rate', 'cpi', 'nfp',
-  'hack', 'exploit', 'bankrupt', 'crash', 'war', 'emergency'
-];
 const HIGH_IMPACT = [
-  'etf', 'sec ', 'inflation', 'liquidation', 'ban ', 'lawsuit', 'approval',
-  'approved', 'rejected', 'delist', 'listing', 'upgrade', 'mainnet',
-  'airdrop', 'whale', 'treasury', 'tariff', 'recession'
+  'fomc', 'federal reserve', 'fed ', 'interest rate', 'cpi', 'nfp',
+  'hack', 'exploit', 'bankrupt', 'crash', 'war', 'emergency',
+  'etf', 'sec ', 'inflation', 'liquidation', 'ban ', 'lawsuit',
+  'approved', 'rejected', 'delist', 'tariff', 'recession'
 ];
-const NORMAL_IMPACT = [
-  'bitcoin', 'ethereum', 'crypto', 'binance', 'volume', 'market', 'rally', 'drop'
+const MEDIUM_IMPACT = [
+  'bitcoin', 'btc', 'ethereum', 'eth', 'binance', 'tether', 'usdt',
+  'listing', 'upgrade', 'mainnet', 'airdrop', 'whale', 'treasury',
+  'approval', 'rally', 'surge', 'plunge', 'regulation'
 ];
 
 function classifyImpact(title) {
   const lower = (title || '').toLowerCase();
-  if (VERY_HIGH_IMPACT.some(k => lower.includes(k))) {
-    return { impactLevel: 'Very High', highImpact: true, delayMinutes: 45 };
-  }
   if (HIGH_IMPACT.some(k => lower.includes(k))) {
     return { impactLevel: 'High', highImpact: true, delayMinutes: 30 };
   }
-  if (NORMAL_IMPACT.some(k => lower.includes(k))) {
-    return { impactLevel: 'Normal', highImpact: false, delayMinutes: 0 };
+  if (MEDIUM_IMPACT.some(k => lower.includes(k))) {
+    return { impactLevel: 'Medium', highImpact: false, delayMinutes: 10 };
   }
   return { impactLevel: 'Low', highImpact: false, delayMinutes: 0 };
+}
+
+function isRelevantNews(item, activeSymbols) {
+  const lower = (item.title || '').toLowerCase();
+  const bases = (activeSymbols || []).map(s => String(s).replace(/USDT$/i, '').toLowerCase()).filter(Boolean);
+  if (bases.some(b => lower.includes(b))) return true;
+  if (item.impactLevel === 'High') return true;
+  return MEDIUM_IMPACT.some(k => lower.includes(k));
 }
 
 function decode(s) {
@@ -83,4 +87,4 @@ async function fetchNews(maxAgeMinutes = 90) {
     .sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt));
 }
 
-module.exports = { fetchNews, parseRss, classifyImpact, HIGH_IMPACT, VERY_HIGH_IMPACT };
+module.exports = { fetchNews, parseRss, classifyImpact, isRelevantNews, HIGH_IMPACT, MEDIUM_IMPACT };

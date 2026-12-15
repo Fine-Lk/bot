@@ -51,28 +51,34 @@ async function runOnce(env, kv) {
     say('Daily auto-trading time table sent to Telegram for ' + slDay);
   }
 
-  // 1) News auto-capture + AI analysis. High/Very High impact pause entries.
+  // 1) News auto-capture + AI analysis (ONLY relevant to active signals or High/Medium macro).
+  const activeSyms = [
+    ...state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').map(t => t.symbol),
+    ...(state.pendingPreAlerts || []).map(w => w.symbol)
+  ];
   let headlines = [];
   try {
     headlines = await news.fetchNews(180);
-    let normalSent = 0;
+    let sentThisCycle = 0;
     for (const item of headlines) {
       if (state.seenNews.includes(item.id)) continue;
       state.seenNews.push(item.id);
+      if (!news.isRelevantNews(item, activeSyms)) continue;
       if (aiConfig) {
         const aiNews = await ai.summarizeNews(item, aiConfig);
         if (aiNews) Object.assign(item, aiNews);
       }
       await store.saveNews(item).catch(() => {});
-      if (item.highImpact) {
-        const delay = item.delayMinutes || 30;
-        state.newsPauseUntil = new Date(now.getTime() + delay * 60000).toISOString();
-        await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
-        say(item.impactLevel.toUpperCase() + ' NEWS (' + delay + 'm pause): ' + item.title);
-      } else if (item.impactLevel === 'Normal' && normalSent < 1) {
-        normalSent++;
-        await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
-        say('NORMAL NEWS sent: ' + item.title);
+      if (item.impactLevel === 'High' || item.impactLevel === 'Medium') {
+        const delay = item.delayMinutes || (item.impactLevel === 'High' ? 30 : 10);
+        if (item.impactLevel === 'High') {
+          state.newsPauseUntil = new Date(now.getTime() + delay * 60000).toISOString();
+        }
+        if (item.impactLevel === 'High' || sentThisCycle < 1) {
+          sentThisCycle++;
+          await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
+          say(item.impactLevel.toUpperCase() + ' NEWS sent (' + delay + 'm delay): ' + item.title);
+        }
       }
     }
     state.seenNews = state.seenNews.slice(-300);
@@ -161,8 +167,7 @@ async function runOnce(env, kv) {
           const trade = tracker.openTrade(sigObj, now);
           state.trades.push(trade);
           state.dailySignals.count++;
-          await telegram.broadcast(destinations, 'signal',
-            telegram.entryMessage(sigObj, null), token, w.replyIds);
+          await telegram.broadcastSignal(destinations, sigObj, null, null, token, w.replyIds);
           say('PRE-ALERT TRIGGERED ENTRY: ' + w.symbol + ' ' + w.direction);
         }
       } else if (ageMin > maxMin) {
@@ -229,6 +234,7 @@ async function runOnce(env, kv) {
             correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCache[m.entryTf], now
           });
           r.tradeType = m.label;
+          r._candles = tfMap[m.entryTf];
           if ((r.status === 'SIGNAL' || r.status === 'SETUP_FORMING') &&
               r.score >= adaptation.threshold && (!best || r.score > best.score)) {
             best = r;
@@ -280,8 +286,7 @@ async function runOnce(env, kv) {
     state.trades.push(trade);
     state.dailySignals.count++;
     opened++;
-    await telegram.broadcast(destinations, 'signal',
-      telegram.entryMessage(r, verdict), token);
+    await telegram.broadcastSignal(destinations, r, verdict, r._candles, token);
     say('SIGNAL ' + r.direction + ' ' + market.displaySymbol(r.symbol) +
       ' score ' + r.score + ' x' + r.leverage + ' -> virtual trade opened');
   }

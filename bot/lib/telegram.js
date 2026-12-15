@@ -85,18 +85,19 @@ function slTimeStr(date) {
 
 function newsMessage(item, now) {
   now = now || new Date();
-  const impact = item.impactLevel || (item.highImpact ? 'High' : 'Normal');
-  const delay = item.delayMinutes != null ? item.delayMinutes : (item.highImpact ? 30 : 0);
-  const nextTime = delay > 0 ? slTimeStr(new Date(now.getTime() + delay * 60000)) + ' SL' : 'Immediate (no pause)';
+  const impact = item.impactLevel || (item.highImpact ? 'High' : 'Medium');
+  const icon = impact === 'High' ? '🔴' : (impact === 'Medium' ? '🟡' : '🟢');
+  const delay = item.delayMinutes != null ? item.delayMinutes : (impact === 'High' ? 30 : (impact === 'Medium' ? 10 : 0));
+  const nextTime = delay > 0 ? ' (Next Entry: ' + slTimeStr(new Date(now.getTime() + delay * 60000)) + ' SL)' : '';
   return [
-    '📰 NEWS ALERT',
+    '📰✨ CRYPTO NEWS ALERT ✨📰',
     '',
-    'Headline: ' + item.title,
-    'Simple English: ' + (item.simpleDesc || 'Market update from ' + (item.source || 'RSS') + '.'),
-    'Impact: ' + impact,
-    'Trade entry Late time: ' + (delay > 0 ? delay + ' minutes pause' : '0 minutes (No delay)'),
-    'Next Trade entry Gave time: ' + nextTime,
-    item.source + (item.link ? '\n' + item.link : '')
+    '📌 Headline : ' + item.title,
+    '📝 NEWS SHORTLY : ' + (item.simpleDesc || 'Market update from ' + (item.source || 'RSS') + '.'),
+    '⚡ Impact : ' + icon + ' ' + impact,
+    '⏳ Signal Delay Time : ' + (delay > 0 ? delay + ' min' + nextTime : 'No delay'),
+    '',
+    '🔗 LINK : ' + (item.link || item.source || '-')
   ].join('\n');
 }
 
@@ -210,8 +211,75 @@ function storageAlertMessage(st) {
   ].join('\n');
 }
 
+function signalIncomingText() {
+  return '🚨 SIGNAL INCOMING ...';
+}
+
+function signalChartUrl(r, candles) {
+  const slice = (candles || []).slice(-36);
+  const labels = slice.map((_, i) => String(i + 1));
+  const closes = slice.map(c => c.close);
+  if (!closes.length && r.price) { labels.push('1'); closes.push(r.price); }
+  const flat = (v) => labels.map(() => v);
+  const datasets = [
+    { label: 'Price', data: closes, borderColor: '#e2e8f0', borderWidth: 2, pointRadius: 0, fill: false }
+  ];
+  if (r.entry) datasets.push({ label: 'Entry ' + fmt(r.entry), data: flat(r.entry), borderColor: '#38bdf8', borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, fill: false });
+  if (r.stopLoss) datasets.push({ label: 'SL ' + fmt(r.stopLoss), data: flat(r.stopLoss), borderColor: '#ef4444', borderWidth: 1.5, pointRadius: 0, fill: false });
+  if (r.takeProfits && r.takeProfits[0]) datasets.push({ label: 'TP1 ' + fmt(r.takeProfits[0]), data: flat(r.takeProfits[0]), borderColor: '#22c55e', borderWidth: 1.5, pointRadius: 0, fill: false });
+  if (r.takeProfits && r.takeProfits[1]) datasets.push({ label: 'TP2 ' + fmt(r.takeProfits[1]), data: flat(r.takeProfits[1]), borderColor: '#16a34a', borderDash: [6, 3], borderWidth: 1.5, pointRadius: 0, fill: false });
+  const cfg = {
+    type: 'line',
+    data: { labels, datasets },
+    options: {
+      plugins: {
+        title: { display: true, text: displaySymbol(r.symbol) + ' · ' + r.direction + ' x' + (r.leverage || 10) + ' (' + r.score + '/100 ' + r.grade + ')', color: '#ffffff' },
+        legend: { labels: { color: '#cbd5e1' } }
+      },
+      scales: {
+        x: { display: false },
+        y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } }
+      }
+    }
+  };
+  return 'https://quickchart.io/chart?width=800&height=420&backgroundColor=%230a0f1f&c=' +
+    encodeURIComponent(JSON.stringify(cfg));
+}
+
+async function sendPhotoTo(chatId, photoUrl, caption, token, replyToMessageId) {
+  token = token || (typeof process !== 'undefined' && process.env
+    ? process.env.TELEGRAM_BOT_TOKEN : null);
+  if (!token || !chatId) return false;
+  const payload = { chat_id: chatId, photo: photoUrl, caption: String(caption || '').slice(0, 1020) };
+  if (replyToMessageId) payload.reply_to_message_id = replyToMessageId;
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!r.ok) return false;
+  return true;
+}
+
+async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
+  // Step 1: Single "SIGNAL INCOMING" message
+  await broadcast(destinations, 'signal', signalIncomingText(), token, replyMap);
+  // Step 2: Chart Image + Clean Details caption (fallback to text if image fails)
+  const caption = entryMessage(r, ai).replace(/^🚨 SIGNAL INCOMING \.\.\.\n\n/, '');
+  const chartUrl = signalChartUrl(r, candles);
+  let sent = 0;
+  for (const d of destinations || []) {
+    if (d.enabled === false || d.signals === false) continue;
+    const replyId = replyMap && replyMap[d.chatId] ? replyMap[d.chatId] : undefined;
+    const ok = await sendPhotoTo(d.chatId, chartUrl, caption, token, replyId);
+    if (ok) sent++;
+    else if (await sendTo(d.chatId, caption, token, replyId)) sent++;
+  }
+  return sent;
+}
+
 module.exports = {
   entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage,
   dailyScheduleMessage, preSignalMessage, entryMissedMessage, storageAlertMessage,
+  signalIncomingText, signalChartUrl, sendPhotoTo, broadcastSignal,
   sendTo, broadcast, broadcastDetail, fmt, pct
 };

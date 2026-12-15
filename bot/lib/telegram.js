@@ -223,54 +223,6 @@ function signalIncomingText() {
   return '🚨 SIGNAL INCOMING ...';
 }
 
-function signalChartUrl(r, candles) {
-  const slice = (candles || []).slice(-36);
-  const labels = slice.map((_, i) => String(i + 1));
-  const closes = slice.map(c => c.close);
-  if (!closes.length && r.price) { labels.push('1'); closes.push(r.price); }
-  const flat = (v) => labels.map(() => v);
-  const datasets = [
-    { label: 'Price', data: closes, borderColor: '#e2e8f0', borderWidth: 2, pointRadius: 0, fill: false }
-  ];
-  if (r.entry) datasets.push({ label: 'Entry ' + fmt(r.entry), data: flat(r.entry), borderColor: '#38bdf8', borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, fill: false });
-  if (r.stopLoss) datasets.push({ label: 'SL ' + fmt(r.stopLoss), data: flat(r.stopLoss), borderColor: '#ef4444', borderWidth: 1.5, pointRadius: 0, fill: false });
-  if (r.takeProfits && r.takeProfits[0]) datasets.push({ label: 'TP1 ' + fmt(r.takeProfits[0]), data: flat(r.takeProfits[0]), borderColor: '#22c55e', borderWidth: 1.5, pointRadius: 0, fill: false });
-  if (r.takeProfits && r.takeProfits[1]) datasets.push({ label: 'TP2 ' + fmt(r.takeProfits[1]), data: flat(r.takeProfits[1]), borderColor: '#16a34a', borderDash: [6, 3], borderWidth: 1.5, pointRadius: 0, fill: false });
-  const cfg = {
-    type: 'line',
-    data: { labels, datasets },
-    options: {
-      plugins: {
-        title: { display: true, text: displaySymbol(r.symbol) + ' · ' + r.direction + ' x' + (r.leverage || 10) + ' (' + r.score + '/100 ' + r.grade + ')', color: '#ffffff' },
-        legend: { labels: { color: '#cbd5e1' } }
-      },
-      scales: {
-        x: { display: false },
-        y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } }
-      }
-    }
-  };
-  return 'https://quickchart.io/chart?width=800&height=420&backgroundColor=%230a0f1f&c=' +
-    encodeURIComponent(JSON.stringify(cfg));
-}
-
-async function sendPhotoTo(chatId, photoUrl, caption, token, replyToMessageId) {
-  token = token || (typeof process !== 'undefined' && process.env
-    ? process.env.TELEGRAM_BOT_TOKEN : null);
-  if (!token || !chatId) return false;
-  const payload = { chat_id: chatId, photo: photoUrl, caption: String(caption || '').slice(0, 1020) };
-  if (replyToMessageId) payload.reply_to_message_id = replyToMessageId;
-  const r = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  if (!r.ok) return false;
-  try {
-    const j = await r.json();
-    return (j && j.result && j.result.message_id) ? j.result.message_id : true;
-  } catch (e) { return true; }
-}
-
 async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
   // Step 1: Single "SIGNAL INCOMING" message
   await broadcast(destinations, 'signal', signalIncomingText(), token, replyMap);
@@ -282,6 +234,6 @@ async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
 module.exports = {
   entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage,
   dailyScheduleMessage, preSignalMessage, entryMissedMessage, storageAlertMessage,
-  signalIncomingText, signalChartUrl, sendPhotoTo, broadcastSignal,
+  signalIncomingText, broadcastSignal,
   sendTo, broadcast, broadcastDetail, fmt, pct
 };

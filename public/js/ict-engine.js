@@ -124,9 +124,11 @@
     var active = zones.filter(function (z) { return t >= z.from && t < z.to; })
       .map(function (z) { return z.name; });
     var weekend = (ny.weekday === 'Sat' || ny.weekday === 'Sun');
+    var deadHours = t >= 12 && t < 13.5;
     return {
       active: active,
       inKillZone: active.length > 0,
+      deadHours: deadHours,
       silverBullet: active.some(function (n) { return n.indexOf('Silver Bullet') === 0; }),
       newYorkTime: pad(ny.hour) + ':' + pad(ny.minute),
       sriLankaTime: pad(sl.hour) + ':' + pad(sl.minute),
@@ -285,7 +287,7 @@
         fvg = { low: candles[f].high, high: candles[f - 2].low, index: f };
       }
     }
-    // 5) Order block: last opposite candle before displacement (entry fallback)
+    // 5) Order block + Breaker Block fallback PD Array (ICT Book Ch. 3)
     var ob = null;
     if (displacement) {
       for (var o = displacement.index - 1; o >= manip.index; o--) {
@@ -293,10 +295,23 @@
         if (long ? oc.close < oc.open : oc.close > oc.open) { ob = { low: oc.low, high: oc.high, index: o }; break; }
       }
     }
-    var entryZone = fvg || ob;
+    // Breaker Block: failed opposite candle/zone broken cleanly by displacement
+    var breaker = null;
+    if (!fvg && !ob && displacement) {
+      for (var br = manip.index; br < displacement.index; br++) {
+        var bc = candles[br];
+        var broken = long ? candles[candles.length - 1].close > bc.high : candles[candles.length - 1].close < bc.low;
+        if (broken && (long ? bc.close > bc.open : bc.close < bc.open)) {
+          breaker = { low: bc.low, high: bc.high, index: br };
+          break;
+        }
+      }
+    }
+    var entryZone = fvg || ob || breaker;
     if (fvg) confirm(15, 'Fair value gap ' + round(fvg.low) + ' – ' + round(fvg.high) + ' (entry zone)');
     else if (ob) confirm(9, 'Order block ' + round(ob.low) + ' – ' + round(ob.high) + ' (entry zone, no FVG)');
-    else miss('No FVG or order block to enter from');
+    else if (breaker) confirm(9, 'Breaker block ' + round(breaker.low) + ' – ' + round(breaker.high) + ' (failed OB polarity flip)');
+    else miss('No FVG, order block, or breaker block to enter from');
 
     // 6) Premium / discount (10)
     var dealing = candles.slice(-60);
@@ -390,6 +405,7 @@
     var tpMinOk = !result.tpLeveragedPercents || result.tpLeveragedPercents[0] >= 30;
     if (chased) result.warnings.push('Price has run away from the entry zone — DO NOT CHASE. Wait for a retracement or the next setup.');
     if (!tpMinOk) result.warnings.push('TP1 leveraged return (' + result.tpLeveragedPercents[0] + '%) is below 30% minimum.');
+    if (kz.deadHours) result.warnings.push('NY Lunch dead hours (12:00–13:30 ET) — ICT book advises avoiding thin lunch consolidation.');
     if (kz.weekend) result.warnings.push('Weekend: forex/index markets closed or thin; crypto liquidity is low.');
 
     if (score >= 75 && mssIndex >= 0 && entryZone && !chased && tpMinOk) {

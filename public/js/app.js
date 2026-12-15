@@ -449,52 +449,6 @@
     });
   }
 
-  function renderSignalPngBlob(r, candles, cb) {
-    try {
-      var cvs = document.createElement('canvas');
-      cvs.width = 880; cvs.height = 460;
-      var ctx = cvs.getContext('2d');
-      ctx.fillStyle = '#070a14'; ctx.fillRect(0, 0, 880, 460);
-      var slice = (candles && candles.length ? candles : (lastCandles || [])).slice(-60);
-      var W = 860, H = 370, topPad = 62;
-      ctx.fillStyle = r.direction === 'LONG' ? '#22c55e' : '#ef4444';
-      ctx.font = 'bold 20px system-ui';
-      ctx.fillText((r.direction === 'LONG' ? '🟢 LONG ' : '🔴 SHORT ') + r.symbol.replace(/USDT$/, '') + '/USDT.P  ·  x' + (r.leverage || 10) + '  ·  Score ' + r.score + ' (' + r.grade + ')', 20, 36);
-      if (slice.length) {
-        var hi = Math.max.apply(null, slice.map(function (c) { return c.high; }));
-        var lo = Math.min.apply(null, slice.map(function (c) { return c.low; }));
-        [r.stopLoss, r.takeProfits && r.takeProfits[0], r.takeProfits && r.takeProfits[1], r.entry].forEach(function (v) {
-          if (v) { hi = Math.max(hi, v); lo = Math.min(lo, v); }
-        });
-        var pad = (hi - lo) * 0.08 || 1; hi += pad; lo -= pad;
-        var y = function (p) { return topPad + H - (p - lo) / (hi - lo) * H; };
-        var step = W / slice.length, bw = Math.max(3, step * 0.6);
-        if (r.entryZone) {
-          ctx.fillStyle = 'rgba(56,189,248,0.16)';
-          ctx.fillRect(10, y(r.entryZone.high), W, y(r.entryZone.low) - y(r.entryZone.high));
-        }
-        slice.forEach(function (c, i) {
-          var x = 10 + i * step + step / 2, up = c.close >= c.open;
-          ctx.strokeStyle = up ? '#22c55e' : '#ef4444'; ctx.fillStyle = ctx.strokeStyle;
-          ctx.beginPath(); ctx.moveTo(x, y(c.high)); ctx.lineTo(x, y(c.low)); ctx.stroke();
-          ctx.fillRect(x - bw / 2, y(Math.max(c.open, c.close)), bw, Math.max(2, Math.abs(y(c.open) - y(c.close))));
-        });
-        function drawLvl(p, col, lbl) {
-          if (!p) return;
-          ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.moveTo(10, y(p)); ctx.lineTo(870, y(p)); ctx.stroke();
-          ctx.font = 'bold 12px system-ui';
-          ctx.fillText(lbl + ' ' + fmt(p), 710, y(p) - 4);
-        }
-        drawLvl(r.entry, '#38bdf8', 'ENTRY');
-        drawLvl(r.stopLoss, '#ef4444', 'SL');
-        drawLvl(r.takeProfits && r.takeProfits[0], '#22c55e', 'TP1');
-        drawLvl(r.takeProfits && r.takeProfits[1], '#16a34a', 'TP2');
-      }
-      cvs.toBlob(function (blob) { cb(blob); }, 'image/png');
-    } catch (e) { cb(null); }
-  }
-
   function loadEntrySignals() {
     try { return JSON.parse(localStorage.getItem('ictEntrySignals') || '[]'); } catch (e) { return []; }
   }
@@ -516,7 +470,8 @@
       if (!byId[t.id]) {
         var st = t.result === 'WIN_TP2' ? 'ALL_DONE'
           : (t.result === 'LOSS_SL' ? 'LOSS'
-          : (t.tp1Hit || t.result === 'WIN_TP1_BE' ? 'PROFIT_TP1' : 'RUNNING'));
+          : (t.result === 'WIN_TP1_BE' ? 'CLOSED_BE'
+          : (t.tp1Hit ? 'PROFIT_TP1' : 'RUNNING')));
         byId[t.id] = {
           id: t.id, symbol: t.symbol, direction: t.direction, leverage: t.leverage || 10,
           entry: t.entry, livePrice: t.entry, stopLoss: t.originalStopLoss || t.stopLoss,
@@ -563,7 +518,7 @@
     all.forEach(function (s) {
       if (s.status === 'RUNNING' || s.status === 'PROFIT_TP1') running++;
       if (slDateStr(s.openedAt) === today) daily++;
-      if (s.status === 'PROFIT_TP1') profit++;
+      if (s.status === 'PROFIT_TP1' || s.status === 'CLOSED_BE') profit++;
       else if (s.status === 'ALL_DONE') { profit++; allDone++; }
       else if (s.status === 'LOSS') loss++;
       netRoi += Number(s.roi || 0);
@@ -590,9 +545,10 @@
       var roiStr = (roi >= 0 ? '+' : '') + roi.toFixed(2) + '%';
       var roiCol = roi >= 0 ? 'var(--green)' : 'var(--red)';
       var badge = s.status === 'ALL_DONE' ? '<span class="pill SIGNAL">🏆 ALL TARGETS DONE</span>'
+        : (s.status === 'CLOSED_BE' ? '<span class="pill SIGNAL">🟢 PROFIT TRADE (BE)</span>'
         : (s.status === 'PROFIT_TP1' ? '<span class="pill SIGNAL">🟢 PROFIT TRADE (TP1)</span>'
         : (s.status === 'LOSS' ? '<span class="pill" style="background:rgba(239,68,68,.2);color:var(--red)">🔴 LOSS (SL HIT)</span>'
-        : '<span class="pill SETUP_FORMING">🔵 RUNNING</span>'));
+        : '<span class="pill SETUP_FORMING">🔵 RUNNING</span>')));
       return '<tr><td><b>' + esc(s.symbol.replace(/USDT$/, '') + '/USDT.P') + '</b><br><span class="muted" style="font-size:11px">' + esc(s.tradeType || 'SCALP') + '</span></td>' +
         '<td>' + esc(s.direction) + ' <b>x' + lev + '</b></td>' +
         '<td>' + fmt(s.entry) + ' → <b>' + fmt(s.livePrice || s.entry) + '</b></td>' +
@@ -646,8 +602,8 @@
           tgSendAll('🏆 ALL TARGETS DONE (PROFIT TRADE)\n\n' + symDisp + ' HIT TP 2\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n🏆 All Targets Done!', s.replyIds);
         } else if (slHit) {
           if (s.tp1Hit) {
-            s.status = 'PROFIT_TP1';
-            tgSendAll('ℹ️ PROFIT TRADE CLOSED AT BREAKEVEN\n\n' + symDisp + ' hit TP1 earlier; returned to BE (' + fmt(price) + ').', s.replyIds);
+            s.status = 'CLOSED_BE';
+            tgSendAll('ℹ️ PROFIT TRADE CLOSED AT BREAKEVEN\n\n' + symDisp + ' hit TP1 earlier; returned to BE (' + fmt(price) + '). Coin unlocked.', s.replyIds);
           } else {
             s.status = 'LOSS';
             tgSendAll('🛑 SL HIT (LOSS)\n\n' + symDisp + ' HIT SL\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nLOSS: ' + move.toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): ' + s.roi.toFixed(1) + '% ROI', s.replyIds);
@@ -743,6 +699,7 @@
   }
 
   function sendLiveTelegram(r) {
+    if (!canEnterNewTrade(r.symbol)) return;
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
     if (!token || !tgGroups || !tgGroups.length) return;
     var tgKey = r.symbol + '|' + r.status + '|' + r.direction + '|' + r.entry + '|' + new Date().toISOString().slice(0, 13);
@@ -1048,11 +1005,102 @@
     db.collection('learningStats').doc('latest').get().then(function (doc) {
       if (!doc.exists) return;
       var s = doc.data();
-      $('learningLine').textContent = '🧠 Self-training: ' + s.closedTrades +
-        ' closed virtual trades · win rate ' + (s.winRate === null ? '-' : s.winRate + '%') +
-        ' · avg ' + (s.avgR === null ? '-' : s.avgR + 'R') +
-        ' · signal threshold ' + s.threshold + '. ' + (s.reason || '');
+      var aiRule = s.aiLessons && s.aiLessons.focusRule
+        ? ' · 🧠 AI Rule (' + (s.aiLessons.model || 'AI') + '): ' + s.aiLessons.focusRule
+        : '';
+      if (s.aiLessons) {
+        try { localStorage.setItem('ictAiLessons', JSON.stringify(s.aiLessons)); } catch (e) {}
+      }
+      $('learningLine').textContent = '🧠 Self-training: ' + (s.closedTrades || 0) +
+        ' closed virtual trades · win rate ' + (s.winRate == null ? '-' : s.winRate + '%') +
+        ' · avg ' + (s.avgR == null ? '-' : s.avgR + 'R') +
+        ' · signal threshold ' + (s.threshold || 75) + '. ' + (s.reason || '') + aiRule;
     }).catch(function () {});
+  }
+
+  function callConfiguredAi(promptText) {
+    var provider = $('aiProvider') ? $('aiProvider').value : '';
+    var apiKey = $('aiKey') ? $('aiKey').value.trim() : '';
+    var model = $('aiModel') ? $('aiModel').value : '';
+    var baseURL = $('aiBaseUrl') ? $('aiBaseUrl').value.trim() : '';
+    if (!provider || !apiKey || !model) {
+      return Promise.reject(new Error('Configure AI API Key & Model in Settings first.'));
+    }
+    if (provider === 'gemini') {
+      var gUrl = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+        encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+      return fetch(gUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: promptText }] }] })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('Gemini HTTP ' + r.status);
+        return r.json();
+      }).then(function (j) {
+        var parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+        return parts.map(function (p) { return p.text || ''; }).join('');
+      });
+    }
+    if (provider === 'anthropic') {
+      var aBase = (baseURL || 'https://api.anthropic.com/v1').replace(/\/$/, '');
+      return fetch(aBase + '/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: model, max_tokens: 300, messages: [{ role: 'user', content: promptText }] })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('Anthropic HTTP ' + r.status);
+        return r.json();
+      }).then(function (j) {
+        return (j.content || []).map(function (c) { return c.text || ''; }).join('');
+      });
+    }
+    var oBase = (baseURL || 'https://api.openai.com/v1').replace(/\/$/, '');
+    return fetch(oBase + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({ model: model, messages: [{ role: 'user', content: promptText }] })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('OpenAI HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      return (((j.choices || [])[0] || {}).message || {}).content || '';
+    });
+  }
+
+  function runAiSelfTraining() {
+    var closed = mergedEntrySignals().filter(function (s) {
+      return s.status === 'ALL_DONE' || s.status === 'CLOSED_BE' || s.status === 'LOSS';
+    });
+    if (!closed.length) {
+      setStatus('aiTrainStatus', 'Need at least 1 closed TP/SL trade to AI self-train.', 'err');
+      return;
+    }
+    setStatus('aiTrainStatus', 'Training AI on ' + closed.length + ' closed trades…');
+    var summary = closed.slice(0, 20).map(function (s) {
+      return { symbol: s.symbol, direction: s.direction, status: s.status, roi: s.roi, lev: s.leverage, tradeType: s.tradeType };
+    });
+    var ask = [
+      'You are self-training an ICT Crypto Perpetuals bot using its closed virtual trade history.',
+      'Reply ONLY JSON: {"lessons":["rule 1","rule 2","rule 3"],"focusRule":"1 short sentence"}',
+      'Closed trades: ' + JSON.stringify(summary)
+    ].join('\n');
+    callConfiguredAi(ask).then(function (raw) {
+      var m = (raw || '').match(/\{[\s\S]*\}/);
+      if (!m) throw new Error('Non-JSON AI reply');
+      var j = JSON.parse(m[0]);
+      var model = $('aiModel') ? $('aiModel').value : 'AI';
+      var aiLessons = {
+        lessons: Array.isArray(j.lessons) ? j.lessons.slice(0, 4).map(String) : [],
+        focusRule: String(j.focusRule || (j.lessons && j.lessons[0]) || ''),
+        model: model, trainedTrades: closed.length, trainedAt: new Date().toISOString()
+      };
+      try { localStorage.setItem('ictAiLessons', JSON.stringify(aiLessons)); } catch (e) {}
+      if (db) {
+        db.collection('learningStats').doc('latest').set({ aiLessons: aiLessons }, { merge: true }).catch(function () {});
+      }
+      setStatus('aiTrainStatus', '✅ Trained (' + model + '): ' + aiLessons.focusRule, 'ok');
+    }).catch(function (e) {
+      setStatus('aiTrainStatus', '❌ ' + e.message + ' (GitHub cloud runner also trains automatically with saved key).', 'err');
+    });
   }
 
   // ---------- Settings: Telegram groups ----------
@@ -1644,6 +1692,7 @@
     loadTelegramSecret();
     measureStorageLive();
     if ($('storageRefresh')) $('storageRefresh').addEventListener('click', measureStorageLive);
+    if ($('aiTrainBtn')) $('aiTrainBtn').addEventListener('click', runAiSelfTraining);
     if (db) {
       db.collection('botState').doc('main').onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
       db.collection('news').orderBy('publishedAt', 'desc').limit(1).onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});

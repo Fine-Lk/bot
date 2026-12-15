@@ -117,12 +117,26 @@ async function runOnce(env, kv) {
     } catch (e) { say('Tracking ' + trade.symbol + ' failed: ' + e.message); }
   }
 
-  // 3) Self-training: stats + bounded threshold adaptation.
+  // 3) Self-training: stats + bounded threshold adaptation + AI history learning.
   const s = learning.stats(state.trades);
   const baseThreshold = +(env.SCORE_THRESHOLD || 75);
   const adaptation = learning.adaptedThreshold(baseThreshold, s);
-  await store.saveLearning({ ...s, threshold: adaptation.threshold, reason: adaptation.reason })
-    .catch(() => {});
+  const closedTrades = (state.trades || []).filter(t =>
+    t.status === 'CLOSED' && (t.result === 'WIN_TP2' || t.result === 'WIN_TP1_BE' || t.result === 'LOSS_SL'));
+  if (aiConfig && closedTrades.length > 0 && closedTrades.length !== (state.aiTrainedCount || 0)) {
+    const trained = await ai.trainFromHistory(s, closedTrades, aiConfig);
+    if (trained) {
+      state.aiLessons = trained;
+      state.aiTrainedCount = closedTrades.length;
+      say('AI self-training updated (' + aiConfig.model + '): ' + trained.focusRule);
+    }
+  }
+  await store.saveLearning({
+    ...s,
+    threshold: adaptation.threshold,
+    reason: adaptation.reason,
+    aiLessons: state.aiLessons || null
+  }).catch(() => {});
   if (state.lastReportDay !== slDay && s.closedTrades > 0) {
     state.lastReportDay = slDay;
     await telegram.broadcast(destinations, 'update',
@@ -276,7 +290,7 @@ async function runOnce(env, kv) {
     if (tracker.hasOpenTrade(state.trades, r.symbol)) continue;
     let verdict = null;
     if (aiConfig) {
-      verdict = await ai.review(r, headlines, aiConfig);
+      verdict = await ai.review(r, headlines, aiConfig, state.aiLessons);
       if (verdict && verdict.decision === 'VETO') {
         say(r.symbol + ' vetoed by AI (' + verdict.model + '): ' + verdict.reason);
         continue;

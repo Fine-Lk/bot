@@ -375,6 +375,10 @@
       if (score >= 90) lev = Math.round(lev * 1.15);
       result.leverage = Math.max(10, Math.min(50, lev));
       result.marginRiskPercent = round2(slPct * result.leverage);
+      var tp1Pct = entry > 0 ? Math.abs(tp1 - entry) / entry * 100 : 0;
+      var tp2Pct = entry > 0 ? Math.abs(tp2 - entry) / entry * 100 : 0;
+      result.tpPercents = [round2(tp1Pct), round2(tp2Pct)];
+      result.tpLeveragedPercents = [round2(tp1Pct * result.leverage), round2(tp2Pct * result.leverage)];
       result.invalidation = 'Invalid if price closes ' + (long ? 'below ' : 'above ') + round(manip.extreme) +
         ' (the sweep extreme) — the manipulation read was wrong. No averaging down, no moving the stop.';
     }
@@ -383,14 +387,16 @@
     var price = result.price;
     var inZone = entryZone && price >= entryZone.low - atrVal * 0.05 && price <= entryZone.high + atrVal * 0.05;
     var chased = entryZone && (long ? price > entryZone.high + atrVal * 0.8 : price < entryZone.low - atrVal * 0.8);
+    var tpMinOk = !result.tpLeveragedPercents || result.tpLeveragedPercents[0] >= 30;
     if (chased) result.warnings.push('Price has run away from the entry zone — DO NOT CHASE. Wait for a retracement or the next setup.');
+    if (!tpMinOk) result.warnings.push('TP1 leveraged return (' + result.tpLeveragedPercents[0] + '%) is below 30% minimum.');
     if (kz.weekend) result.warnings.push('Weekend: forex/index markets closed or thin; crypto liquidity is low.');
 
-    if (score >= 75 && mssIndex >= 0 && entryZone && !chased) {
+    if (score >= 75 && mssIndex >= 0 && entryZone && !chased && tpMinOk) {
       result.status = inZone ? 'SIGNAL' : 'SETUP_FORMING';
     } else if (score >= 60 && mssIndex >= 0 && entryZone) {
       result.status = 'WATCH';
-      result.warnings.push('Score ' + score + ' is below the 75 signal threshold — watch only, no entry.');
+      result.warnings.push(!tpMinOk ? 'TP1 under 30% leveraged ROI — skipped.' : 'Score ' + score + ' is below the 75 signal threshold — watch only, no entry.');
     } else {
       result.status = 'NO_TRADE';
     }

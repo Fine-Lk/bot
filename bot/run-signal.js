@@ -94,25 +94,24 @@ async function runOnce(env, kv) {
       if (ev.type === 'FILLED') {
         await telegram.broadcast(destinations, 'update',
           telegram.updateMessage(trade, 'Entry filled at ' + telegram.fmt(price) +
-            '. Virtual trade is live.'), token);
+            '. Virtual trade is live.'), token, trade.replyIds);
       } else if (ev.type === 'TP1') {
         await telegram.broadcast(destinations, 'update',
-          telegram.tpHitMessage(trade, 1, price), token);
+          telegram.tpHitMessage(trade, 1, price), token, trade.replyIds);
       } else if (ev.type === 'WIN_TP2') {
         await telegram.broadcast(destinations, 'update',
-          telegram.tpHitMessage(trade, 2, price), token);
+          telegram.tpHitMessage(trade, 2, price), token, trade.replyIds);
       } else if (ev.type === 'LOSS_SL') {
         await telegram.broadcast(destinations, 'update',
-          telegram.slHitMessage(trade, price), token);
+          telegram.slHitMessage(trade, price), token, trade.replyIds);
       } else if (ev.type === 'WIN_TP1_BE') {
         await telegram.broadcast(destinations, 'update',
-          telegram.updateMessage(trade, 'TP1 was hit, price returned to breakeven. ' +
-            'Closed flat/slightly green: ' + telegram.pct(trade.pnlPercent) +
-            ' (' + trade.rMultiple + 'R).'), token);
+          telegram.updateMessage(trade, 'TP1 was hit (Profit Trade), price returned to breakeven: ' +
+            telegram.pct(trade.pnlPercent) + ' (' + trade.rMultiple + 'R).'), token, trade.replyIds);
       } else {
         await telegram.broadcast(destinations, 'update',
           telegram.updateMessage(trade, 'Setup ' + ev.type.toLowerCase() +
-            ' before entry. No trade taken; coin is free again.'), token);
+            ' before entry. No trade taken; coin is free again.'), token, trade.replyIds);
       }
       say(trade.symbol + ' virtual trade event: ' + ev.type);
     } catch (e) { say('Tracking ' + trade.symbol + ' failed: ' + e.message); }
@@ -165,9 +164,10 @@ async function runOnce(env, kv) {
         if (!newsPaused && curOpen < maxOpen && state.dailySignals.count < maxDaily && !tracker.hasOpenTrade(state.trades, w.symbol)) {
           const sigObj = { ...w, price, status: 'SIGNAL' };
           const trade = tracker.openTrade(sigObj, now);
+          const sentSig = await telegram.broadcastSignal(destinations, sigObj, null, null, token, w.replyIds);
+          trade.replyIds = (sentSig && sentSig.messageIds && Object.keys(sentSig.messageIds).length) ? sentSig.messageIds : w.replyIds;
           state.trades.push(trade);
           state.dailySignals.count++;
-          await telegram.broadcastSignal(destinations, sigObj, null, null, token, w.replyIds);
           say('PRE-ALERT TRIGGERED ENTRY: ' + w.symbol + ' ' + w.direction);
         }
       } else if (ageMin > maxMin) {
@@ -283,10 +283,11 @@ async function runOnce(env, kv) {
       }
     }
     const trade = tracker.openTrade(r, now);
+    const sentSig = await telegram.broadcastSignal(destinations, r, verdict, r._candles, token);
+    if (sentSig && sentSig.messageIds) trade.replyIds = sentSig.messageIds;
     state.trades.push(trade);
     state.dailySignals.count++;
     opened++;
-    await telegram.broadcastSignal(destinations, r, verdict, r._candles, token);
     say('SIGNAL ' + r.direction + ' ' + market.displaySymbol(r.symbol) +
       ' score ' + r.score + ' x' + r.leverage + ' -> virtual trade opened');
   }

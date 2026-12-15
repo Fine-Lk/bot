@@ -15,6 +15,10 @@ function pct(n) { return (n >= 0 ? '+' : '') + n.toFixed(2) + '%'; }
 
 function entryMessage(r, ai) {
   const modeTag = r.tradeType ? ' (' + r.tradeType + ')' : '';
+  const lev = r.leverage || 10;
+  const slMove = r.entry ? Math.abs(r.entry - r.stopLoss) / r.entry * 100 : 0;
+  const tp1Move = r.entry && r.takeProfits[0] ? Math.abs(r.takeProfits[0] - r.entry) / r.entry * 100 : 0;
+  const tp2Move = r.entry && r.takeProfits[1] ? Math.abs(r.takeProfits[1] - r.entry) / r.entry * 100 : 0;
   const lines = [
     '🚨 SIGNAL INCOMING ...',
     '',
@@ -22,11 +26,11 @@ function entryMessage(r, ai) {
     displaySymbol(r.symbol),
     r.direction,
     'ENTRY PRICE: ' + fmt(r.entry),
-    'STOP LOSS: ' + fmt(r.stopLoss),
-    'TP 1: ' + fmt(r.takeProfits[0]),
-    'TP 2: ' + fmt(r.takeProfits[1]),
+    'STOP LOSS: ' + fmt(r.stopLoss) + ' (-' + slMove.toFixed(2) + '% | -' + (slMove * lev).toFixed(1) + '% at x' + lev + ')',
+    'TP 1: ' + fmt(r.takeProfits[0]) + ' (+' + tp1Move.toFixed(2) + '% | +' + (tp1Move * lev).toFixed(1) + '% ROI at x' + lev + ')',
+    'TP 2: ' + fmt(r.takeProfits[1]) + ' (+' + tp2Move.toFixed(2) + '% | +' + (tp2Move * lev).toFixed(1) + '% ROI at x' + lev + ')',
     '',
-    'LEVERAGE: x' + r.leverage + ' (isolated)',
+    'LEVERAGE: x' + lev + ' (isolated)',
     'SCORE: ' + r.score + '/100 (' + r.grade + ') · RR 1:' + r.rr,
     'MANIPULATION: ' + (r.manipulation ? r.manipulation.type : '-'),
     'KILL ZONE: ' + (r.killZone.active.join(', ') || '-') +
@@ -46,15 +50,15 @@ function tpHitMessage(trade, tpNumber, priceNow) {
     ? (priceNow - trade.entry) / trade.entry * 100
     : (trade.entry - priceNow) / trade.entry * 100;
   return [
-    '🎯 TP HIT',
+    tpNumber === 2 ? '🏆 ALL TARGETS DONE (PROFIT TRADE)' : '🎯 TP HIT — PROFIT TRADE',
     '',
     displaySymbol(trade.symbol) + ' HIT TP ' + tpNumber,
     'ENTRY: ' + fmt(trade.entry) + ' → NOW: ' + fmt(priceNow),
     'PROFIT: ' + pct(move) + ' · LEVERAGED (x' + trade.leverage + '): ' +
-      pct(move * trade.leverage),
+      pct(move * trade.leverage) + ' ROI',
     tpNumber === 1
-      ? 'Stop loss moved to BREAKEVEN. TP 2 still running.'
-      : 'Trade closed in profit. Virtual result recorded for self-training.'
+      ? '✅ Profit Trade locked! Stop loss moved to BREAKEVEN. TP 2 still running.'
+      : '🏆 All Targets Done! Trade closed in profit.'
   ].join('\n');
 }
 
@@ -123,17 +127,21 @@ function dailyScheduleMessage(now) {
 
 function preSignalMessage(r) {
   const modeTag = r.tradeType ? ' (' + r.tradeType + ')' : '';
+  const lev = r.leverage || 10;
+  const slMove = r.entry ? Math.abs(r.entry - r.stopLoss) / r.entry * 100 : 0;
+  const tp1Move = r.entry && r.takeProfits[0] ? Math.abs(r.takeProfits[0] - r.entry) / r.entry * 100 : 0;
+  const tp2Move = r.entry && r.takeProfits[1] ? Math.abs(r.takeProfits[1] - r.entry) / r.entry * 100 : 0;
   return [
     "⏳ PRE-SIGNAL ALERT (DON'T ENTER)",
     '',
     displaySymbol(r.symbol),
     r.direction + modeTag,
-    'LEVERAGE: x' + r.leverage,
+    'LEVERAGE: x' + lev,
     'Current Price: ' + fmt(r.price),
     'Watch Zone: ' + (r.entryZone ? fmt(r.entryZone.low) + ' – ' + fmt(r.entryZone.high) : fmt(r.entry)),
-    'SL: ' + fmt(r.stopLoss),
-    'TP 1: ' + fmt(r.takeProfits[0]),
-    'TP 2: ' + fmt(r.takeProfits[1]),
+    'SL: ' + fmt(r.stopLoss) + ' (-' + slMove.toFixed(2) + '% | -' + (slMove * lev).toFixed(1) + '% at x' + lev + ')',
+    'TP 1: ' + fmt(r.takeProfits[0]) + ' (+' + tp1Move.toFixed(2) + '% | +' + (tp1Move * lev).toFixed(1) + '% ROI at x' + lev + ')',
+    'TP 2: ' + fmt(r.takeProfits[1]) + ' (+' + tp2Move.toFixed(2) + '% | +' + (tp2Move * lev).toFixed(1) + '% ROI at x' + lev + ')',
     'SCORE: ' + r.score + '/100 (' + r.grade + ')',
     '',
     "Wait for price to tap Watch Zone — DO NOT ENTER until entry signal confirms."
@@ -257,7 +265,10 @@ async function sendPhotoTo(chatId, photoUrl, caption, token, replyToMessageId) {
     body: JSON.stringify(payload)
   });
   if (!r.ok) return false;
-  return true;
+  try {
+    const j = await r.json();
+    return (j && j.result && j.result.message_id) ? j.result.message_id : true;
+  } catch (e) { return true; }
 }
 
 async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
@@ -267,14 +278,18 @@ async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
   const caption = entryMessage(r, ai).replace(/^🚨 SIGNAL INCOMING \.\.\.\n\n/, '');
   const chartUrl = signalChartUrl(r, candles);
   let sent = 0;
+  const messageIds = {};
   for (const d of destinations || []) {
     if (d.enabled === false || d.signals === false) continue;
     const replyId = replyMap && replyMap[d.chatId] ? replyMap[d.chatId] : undefined;
-    const ok = await sendPhotoTo(d.chatId, chartUrl, caption, token, replyId);
-    if (ok) sent++;
-    else if (await sendTo(d.chatId, caption, token, replyId)) sent++;
+    let res = await sendPhotoTo(d.chatId, chartUrl, caption, token, replyId);
+    if (!res) res = await sendTo(d.chatId, caption, token, replyId);
+    if (res) {
+      sent++;
+      if (typeof res === 'number') messageIds[d.chatId] = res;
+    }
   }
-  return sent;
+  return { sent, messageIds };
 }
 
 module.exports = {

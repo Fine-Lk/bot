@@ -112,6 +112,7 @@
 
   <nav class="tabs">
     <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="entries">Entry Signals</button>
     <button data-tab="uml">Architecture (UML)</button>
     <button data-tab="plan">Plan &amp; Structure</button>
     <button data-tab="storage">Storage</button>
@@ -233,6 +234,39 @@
         <h2>Signal journal</h2>
         <p class="muted" id="firebaseState" style="margin-bottom:8px"></p>
         <ul class="journal" id="journal"><li class="muted">No signals recorded yet. That is normal — good ICT setups are rare.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ ENTRY SIGNALS ============ -->
+  <section class="tabpage" id="tab-entries">
+    <div class="grid">
+      <div class="card wide">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+          <h2 style="margin:0">Live Entry Signals Tracker (Real-Time ROI &amp; Status)</h2>
+          <span class="muted" id="entriesUpdated">Live tracking active</span>
+        </div>
+        <div class="plan" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">
+          <div><small>Running</small><b id="esRunning" style="color:var(--accent2)">0</b></div>
+          <div><small>Profit Trades (TP1+)</small><b id="esProfit" style="color:var(--green)">0</b></div>
+          <div><small>All Targets Done</small><b id="esAllDone" style="color:var(--green)">0</b></div>
+          <div><small>Losses (SL Hit)</small><b id="esLoss" style="color:var(--red)">0</b></div>
+          <div><small>Net ROI %</small><b id="esNetRoi">0.0%</b></div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Coin Pair</th>
+              <th>Side / Lev</th>
+              <th>Entry → Live</th>
+              <th>SL (% / Lev)</th>
+              <th>TP1 / TP2 (% / Lev)</th>
+              <th>Live ROI %</th>
+              <th>Trade Status</th>
+            </tr>
+          </thead>
+          <tbody id="entrySignalsBody"><tr><td colspan="7" class="muted">No sent entry signals yet — live signals will appear here automatically.</td></tr></tbody>
+        </table>
       </div>
     </div>
   </section>

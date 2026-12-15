@@ -1,12 +1,12 @@
-// Firebase web config for project "trading-bot-f8868" (supplied by owner).
+// Firebase web config for project "botfire-a4710" (supplied by owner).
 // This config is a public identifier, not a secret — Firestore security
 // rules (firestore.rules) are what protect the data.
 window.FIREBASE_CONFIG = {
-  apiKey: "AIzaSyCv1Mk3LCl_rzYD1acciQkCGVXb7bzyozs",
-  authDomain: "trading-bot-f8868.firebaseapp.com",
-  projectId: "trading-bot-f8868",
-  storageBucket: "trading-bot-f8868.firebasestorage.app",
-  messagingSenderId: "362944064453",
-  appId: "1:362944064453:web:354428abc448273c57b9ac",
-  measurementId: "G-X7LHJF720C"
+  apiKey: "AIzaSyBqUFb5zhy3QMH00rFGTWoizDzcRz15rIQ",
+  authDomain: "botfire-a4710.firebaseapp.com",
+  projectId: "botfire-a4710",
+  storageBucket: "botfire-a4710.firebasestorage.app",
+  messagingSenderId: "941370033552",
+  appId: "1:941370033552:web:1ab503e8b182dce1fb1f15",
+  measurementId: "G-36H25T8LM4"
 };

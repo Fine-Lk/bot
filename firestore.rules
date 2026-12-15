@@ -8,9 +8,13 @@ service cloud.firestore {
     }
 
     match /signals/{id} {
-      allow read: if isAuthed();
-      allow create: if isAuthed() && request.resource.data.keys().hasAll(['symbol', 'status', 'score']);
-      allow update, delete: if false;
+      allow read, write: if isAuthed();
+    }
+    match /entrySignals/{id} {
+      allow read, write: if isAuthed();
+    }
+    match /preWatches/{id} {
+      allow read, write: if isAuthed();
     }
     match /settings/telegram {
       allow read, write: if isAuthed();
@@ -30,16 +34,14 @@ service cloud.firestore {
       allow read, write: if isAuthed();
     }
     match /botState/{id} {
-      allow read: if isAuthed();
-      allow write: if false;
+      allow read, write: if isAuthed();
     }
     match /news/{id} {
       allow read: if isAuthed();
       allow write: if false;
     }
     match /learningStats/{id} {
-      allow read: if isAuthed();
-      allow write: if false;
+      allow read, write: if isAuthed();
     }
     match /storageStats/{id} {
       allow read: if isAuthed();

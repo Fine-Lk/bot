@@ -67,7 +67,7 @@ function firestoreStore(env) {
         { ...s, updatedAt: new Date().toISOString() });
     },
     async measureStorage() {
-      const cols = ['signals', 'news', 'botState', 'settings', 'learningStats', 'storageStats', 'liveSync'];
+      const cols = ['signals', 'entrySignals', 'preWatches', 'news', 'botState', 'settings', 'learningStats', 'storageStats', 'liveSync'];
       const breakdown = [];
       let totalBytes = 0;
       let totalDocs = 0;

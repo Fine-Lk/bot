@@ -26,9 +26,9 @@
     }
   } catch (e) { console.warn('Firebase not connected:', e.message); }
   $('firebaseState').textContent = db
-    ? 'Firebase connected: project ' + window.FIREBASE_CONFIG.projectId +
-      ' — signals are saved to the Firestore "signals" collection (create the Firestore database in the console first if saves fail).'
-    : 'Local mode — journal kept in this browser only.';
+    ? 'Firebase Firestore connected: project ' + window.FIREBASE_CONFIG.projectId +
+      ' — Entry Signals, Pending Watches, Journal & Settings sync live in Firestore.'
+    : 'Local mode — Firebase unavailable.';
 
   // ---------- tabs ----------
   document.querySelectorAll('nav.tabs button').forEach(function (btn) {
@@ -408,36 +408,134 @@
     if (!window.LightweightCharts) drawChartLegacy();
   });
 
-  // ---------- journal ----------
+  // ---------- Firestore-first state (replaces browser-only storage) ----------
+  var fsJournal = [];
+  var fsPreWatches = [];
+  var fsEntrySignals = [];
+  var fsCloudPreAlerts = [];
+  var fsDedupe = { seen: {}, sentTg: {}, sentNews: {} };
+
+  function cleanDoc(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+  function saveDedupeCloud() {
+    if (!db) return;
+    var trimMap = function (m, max) {
+      var keys = Object.keys(m || {});
+      if (keys.length <= max) return m || {};
+      var out = {};
+      keys.slice(-max).forEach(function (k) { out[k] = m[k]; });
+      return out;
+    };
+    fsDedupe.seen = trimMap(fsDedupe.seen, 300);
+    fsDedupe.sentTg = trimMap(fsDedupe.sentTg, 300);
+    fsDedupe.sentNews = trimMap(fsDedupe.sentNews, 300);
+    db.collection('liveSync').doc('dedupe').set({
+      seen: fsDedupe.seen, sentTg: fsDedupe.sentTg, sentNews: fsDedupe.sentNews,
+      updatedAt: new Date().toISOString()
+    }, { merge: true }).catch(function () {});
+  }
+  function updateSyncBadge() {
+    var el = $('esSyncState');
+    if (!el) return;
+    if (!db) { el.textContent = '⚠️ Offline Mode'; el.className = 'pill WATCH'; return; }
+    el.textContent = '☁️ Firestore Live · ' + fsEntrySignals.length + ' Entries · ' + mergedPendingWatches().length + ' Pending';
+    el.className = 'pill SIGNAL';
+  }
+
   function journal() {
-    try { return JSON.parse(localStorage.getItem('ictJournal') || '[]'); } catch (e) { return []; }
+    return fsJournal;
   }
   function renderJournal() {
-    var j = journal().slice(-8).reverse();
-    if (!j.length) return;
+    var j = fsJournal.slice(-8).reverse();
+    if (!j.length) {
+      $('journal').innerHTML = '<li class="muted">No signals recorded yet. That is normal — good ICT setups are rare.</li>';
+      return;
+    }
     $('journal').innerHTML = j.map(function (s) {
-      return '<li><span><b>' + s.status.replace('_', ' ') + ' ' + (s.direction || '') + '</b> ' + s.symbol +
-        ' · score ' + s.score + ' (' + s.grade + ') · entry ' + fmt(s.entry) + '</span>' +
-        '<span class="muted">' + new Date(s.time).toLocaleString() + '</span></li>';
+      return '<li><span><b>' + esc((s.status || '').replace('_', ' ')) + ' ' + esc(s.direction || '') + '</b> ' + esc(s.symbol) +
+        ' · score ' + esc(s.score) + ' (' + esc(s.grade || '-') + ') · entry ' + fmt(s.entry) + '</span>' +
+        '<span class="muted">' + new Date(s.time || Date.now()).toLocaleString() + '</span></li>';
     }).join('');
   }
-  function saveJournalCloud(list) {
-    if (!db) return;
-    db.collection('liveSync').doc('journal').set({
-      items: (list || []).slice(-100), updatedAt: new Date().toISOString()
-    }).catch(function () {});
+  function saveJournalItem(item) {
+    var sigId = (item.symbol || 'SIG') + '-' + (item.status || 'LOG') + '-' + new Date(item.time || Date.now()).getTime();
+    var docData = Object.assign({ id: sigId, createdAt: new Date(item.time || Date.now()).toISOString() }, item);
+    if (!fsJournal.some(function (x) { return x.id === sigId; })) fsJournal.push(docData);
+    fsJournal = fsJournal.slice(-200);
+    if (db) db.collection('signals').doc(sigId).set(cleanDoc(docData), { merge: true }).catch(function () {});
   }
+
   function loadPreWatches() {
-    try { return JSON.parse(localStorage.getItem('ictPreWatches') || '[]'); } catch (e) { return []; }
+    return fsPreWatches;
   }
-  function savePreWatches(list, skipCloud) {
-    var trimmed = (list || []).slice(-30);
-    try { localStorage.setItem('ictPreWatches', JSON.stringify(trimmed)); } catch (e) {}
-    if (!skipCloud && db) {
-      db.collection('liveSync').doc('preWatches').set({
-        items: trimmed, updatedAt: new Date().toISOString()
-      }).catch(function () {});
+  function savePreWatchDoc(w) {
+    var docId = w.id || w.symbol;
+    var item = Object.assign({ id: docId }, w);
+    fsPreWatches = fsPreWatches.filter(function (x) { return x.symbol !== item.symbol && x.id !== docId; });
+    fsPreWatches.push(item);
+    if (db) db.collection('preWatches').doc(docId).set(cleanDoc(item)).catch(function () {});
+    updateSyncBadge();
+  }
+  function deletePendingItem(item) {
+    if (!item) return Promise.resolve();
+    var sym = item.symbol;
+    var docId = item.id || sym;
+    fsPreWatches = fsPreWatches.filter(function (w) { return w.symbol !== sym && (w.id || w.symbol) !== docId; });
+    fsCloudPreAlerts = fsCloudPreAlerts.filter(function (w) { return w.symbol !== sym; });
+    lastCloudTrades = (lastCloudTrades || []).filter(function (t) { return !(t.status === 'PENDING' && (t.id === docId || t.symbol === sym)); });
+    var ops = [];
+    if (db) {
+      ops.push(db.collection('preWatches').doc(docId).delete().catch(function () {}));
+      if (sym !== docId) ops.push(db.collection('preWatches').doc(sym).delete().catch(function () {}));
+      if (item._cloudPreAlert || item._cloudPendingTradeId) {
+        ops.push(db.collection('botState').doc('main').get().then(function (doc) {
+          if (!doc.exists) return;
+          var d = doc.data() || {};
+          var patch = {};
+          if (Array.isArray(d.pendingPreAlerts)) {
+            patch.pendingPreAlerts = d.pendingPreAlerts.filter(function (x) { return x.symbol !== sym; });
+          }
+          if (Array.isArray(d.trades)) {
+            patch.trades = d.trades.filter(function (t) {
+              return !(t && t.status === 'PENDING' && (t.id === item._cloudPendingTradeId || t.symbol === sym));
+            });
+          }
+          if (Object.keys(patch).length) return db.collection('botState').doc('main').set(patch, { merge: true });
+        }).catch(function () {}));
+      }
     }
+    return Promise.all(ops).then(function () {
+      renderPreWatches();
+      updateSyncBadge();
+    });
+  }
+  function mergedPendingWatches() {
+    var bySym = {};
+    (fsPreWatches || []).forEach(function (w) {
+      if (w && w.symbol) bySym[w.symbol] = Object.assign({ _source: 'preWatches' }, w);
+    });
+    (fsCloudPreAlerts || []).forEach(function (w) {
+      if (w && w.symbol && !bySym[w.symbol]) {
+        bySym[w.symbol] = Object.assign({
+          id: w.symbol, _source: 'cloudPreAlert', _cloudPreAlert: true,
+          createdAt: w.createdAt ? new Date(w.createdAt).getTime() : Date.now()
+        }, w);
+      }
+    });
+    (lastCloudTrades || []).forEach(function (t) {
+      if (t && t.status === 'PENDING' && t.symbol && !bySym[t.symbol]) {
+        bySym[t.symbol] = {
+          id: t.id || t.symbol, symbol: t.symbol, direction: t.direction,
+          tradeType: t.tradeType || 'SCALP', leverage: t.leverage || 10,
+          entry: t.entry, entryZone: t.entryZone, stopLoss: t.stopLoss,
+          takeProfits: t.takeProfits || [], _source: 'cloudPendingTrade',
+          _cloudPendingTradeId: t.id,
+          createdAt: t.openedAt ? new Date(t.openedAt).getTime() : Date.now()
+        };
+      }
+    });
+    return Object.keys(bySym).map(function (k) { return bySym[k]; });
   }
   function tgSendAll(text, replyMap, onDone) {
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
@@ -478,17 +576,27 @@
     return win;
   }
   function loadEntrySignals() {
-    try { return JSON.parse(localStorage.getItem('ictEntrySignals') || '[]'); } catch (e) { return []; }
+    return fsEntrySignals;
   }
-  function saveEntrySignals(list, forceCloud) {
-    var trimmed = (list || []).slice(-100);
-    try { localStorage.setItem('ictEntrySignals', JSON.stringify(trimmed)); } catch (e) {}
-    if (db && (forceCloud || Date.now() - lastEntryCloudPush >= 45000)) {
+  function saveEntrySignals(list, forceCloud, changedItems) {
+    fsEntrySignals = (list || []).slice(-100);
+    if (!db) return;
+    var toWrite = null;
+    if (Array.isArray(changedItems) && changedItems.length) {
+      toWrite = changedItems;
+    } else if (forceCloud || Date.now() - lastEntryCloudPush >= 45000) {
       lastEntryCloudPush = Date.now();
-      db.collection('liveSync').doc('entrySignals').set({
-        items: trimmed, updatedAt: new Date().toISOString()
-      }).catch(function () {});
+      toWrite = fsEntrySignals.filter(function (s) {
+        return forceCloud || s.status === 'RUNNING' || s.status === 'PROFIT_TP1';
+      });
     }
+    if (toWrite && toWrite.length) {
+      toWrite.forEach(function (item) {
+        if (!item || !item.id) return;
+        db.collection('entrySignals').doc(item.id).set(cleanDoc(item), { merge: true }).catch(function () {});
+      });
+    }
+    updateSyncBadge();
   }
 
   var lastCloudTrades = [];
@@ -497,9 +605,8 @@
   }
   function mergedEntrySignals(cloudTrades) {
     if (cloudTrades) lastCloudTrades = cloudTrades;
-    var local = loadEntrySignals();
     var byId = {};
-    local.forEach(function (x) { if (x && x.id) byId[x.id] = x; });
+    (fsEntrySignals || []).forEach(function (x) { if (x && x.id) byId[x.id] = x; });
     (lastCloudTrades || []).forEach(function (t) {
       if (!t || !t.id || t.status === 'PENDING' || t.result === 'EXPIRED' || t.result === 'INVALIDATED') return;
       var st = t.result === 'WIN_TP2' ? 'ALL_DONE'
@@ -528,21 +635,46 @@
     return !coinBusy && running.length < 6 && daily.length < 6;
   }
 
+  function esFilterQuery() {
+    return ($('esSearch') ? $('esSearch').value : '').trim().toUpperCase();
+  }
+  function matchesEsFilter(item, q) {
+    if (!q) return true;
+    var txt = [
+      item.symbol, item.symbol && item.symbol.replace(/USDT$/, '') + '/USDT.P',
+      item.direction, item.tradeType, item.status,
+      item.beMoved ? 'BE SL BREAKEVEN' : ''
+    ].join(' ').toUpperCase();
+    return txt.indexOf(q) >= 0;
+  }
+
   function renderPreWatches(pMap) {
     var el = $('preWatchBody');
     if (!el) return;
-    var watches = loadPreWatches();
-    el.innerHTML = watches.length ? watches.map(function (w) {
+    var q = esFilterQuery();
+    var allWatches = mergedPendingWatches();
+    var watches = allWatches.filter(function (w) { return matchesEsFilter(w, q); });
+    el.innerHTML = watches.length ? watches.map(function (w, idx) {
       var lp = (pMap && pMap[w.symbol]) || w.livePrice || w.entry;
       var ageMin = Math.max(0, Math.round((Date.now() - (w.createdAt || Date.now())) / 60000));
       var tp1 = w.takeProfits && w.takeProfits[0];
+      var key = (w.id || w.symbol) + '|' + (w._source || 'preWatches');
       return '<tr><td><b>' + esc(w.symbol.replace(/USDT$/, '') + '/USDT.P') + '</b><br><span class="muted" style="font-size:11px">' + esc(w.tradeType || 'SCALP') + ' · ' + ageMin + 'm</span></td>' +
         '<td>' + esc(w.direction) + ' <b>x' + (w.leverage || 10) + '</b></td>' +
         '<td>' + (w.entryZone ? fmt(w.entryZone.low) + ' – ' + fmt(w.entryZone.high) : fmt(w.entry)) + '</td>' +
         '<td><b>' + fmt(lp) + '</b></td>' +
         '<td><span style="color:var(--red)">' + fmt(w.stopLoss) + '</span> / <span style="color:var(--green)">' + fmt(tp1) + '</span></td>' +
-        '<td><span class="pill WATCH">⏳ READY (DON\'T ENTER)</span></td></tr>';
-    }).join('') : '<tr><td colspan="6" class="muted">No 5-min pre-signal setups watching right now.</td></tr>';
+        '<td><span class="pill WATCH">⏳ READY (DON\'T ENTER)</span></td>' +
+        '<td><button class="btn-del" data-del-pre="' + esc(key) + '" type="button">🗑 Delete</button></td></tr>';
+    }).join('') : '<tr><td colspan="7" class="muted">' + (q ? 'No pending watch matching "' + esc(q) + '".' : 'No 5-min pre-signal setups watching right now.') + '</td></tr>';
+    document.querySelectorAll('[data-del-pre]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var parts = btn.dataset.delPre.split('|');
+        var item = allWatches.filter(function (w) { return (w.id || w.symbol) === parts[0]; })[0];
+        if (item) deletePendingItem(item);
+      });
+    });
+    updateSyncBadge();
   }
 
   function renderEntrySignals(cloudTrades) {
@@ -568,7 +700,9 @@
     }
     renderPreWatches();
     if (!$('entrySignalsBody')) return;
-    $('entrySignalsBody').innerHTML = all.length ? all.map(function (s) {
+    var q = esFilterQuery();
+    var filtered = all.filter(function (s) { return matchesEsFilter(s, q); });
+    $('entrySignalsBody').innerHTML = filtered.length ? filtered.map(function (s) {
       var lev = s.leverage || 10;
       var slMove = s.entry ? Math.abs(s.entry - s.stopLoss) / s.entry * 100 : 0;
       var tp1 = s.takeProfits && s.takeProfits[0];
@@ -598,7 +732,7 @@
     if (esPolling) return;
     var list = loadEntrySignals();
     var active = list.filter(function (s) { return s.status === 'RUNNING' || s.status === 'PROFIT_TP1'; });
-    var watches = loadPreWatches();
+    var watches = mergedPendingWatches();
     if (!active.length && !watches.length) { renderEntrySignals(); return; }
     esPolling = true;
     var syms = [];
@@ -665,6 +799,7 @@
           tgSendAll('🛡️ MOVE STOP LOSS TO BREAKEVEN (15%–20% PROFIT RULE)\n\n' + symDisp + ' (' + s.direction + ' · x' + (s.leverage || 10) + ')\nENTRY PRICE: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED ROI: +' + Math.abs(s.roi).toFixed(1) + '%\n\n✅ ACTION: Move Stop Loss to Entry Price (' + fmt(s.entry) + ') — Trade is now Risk-Free!', s.replyIds);
         }
       });
+      var watches = mergedPendingWatches();
       if (changed) saveEntrySignals(list, milestoneChanged);
       renderEntrySignals();
       renderPreWatches(pMap);
@@ -698,15 +833,16 @@
       // Step 2: Send Clean Signal Details text (no image) & store message_id for TP/SL reply
       tgSendAll(caption, replyMap, function (msgIds) {
         var entries = loadEntrySignals();
-        entries.push({
+        var newEntry = {
           id: r.symbol + '-' + Date.now(), symbol: r.symbol, direction: r.direction,
           leverage: lev, entry: r.entry, livePrice: r.price || r.entry,
           stopLoss: r.stopLoss, takeProfits: r.takeProfits, tp1Hit: false, beMoved: false,
           status: 'RUNNING', roi: 0, tradeType: r.tradeType || 'SCALP',
           replyIds: Object.keys(msgIds).length ? msgIds : replyMap,
           openedAt: new Date().toISOString(), updatedAtMs: Date.now()
-        });
-        saveEntrySignals(entries, true);
+        };
+        entries.push(newEntry);
+        saveEntrySignals(entries, true, [newEntry]);
         renderEntrySignals();
       });
     });
@@ -715,37 +851,32 @@
   function checkPreWatches(symbol, priceNow) {
     var watches = loadPreWatches();
     if (!watches.length) return;
-    var changed = false;
-    var keep = [];
     watches.forEach(function (w) {
-      if (w.symbol !== symbol) { keep.push(w); return; }
+      if (w.symbol !== symbol) return;
       var long = w.direction === 'LONG';
       var tp1 = w.takeProfits && w.takeProfits[0];
       var hitTp = tp1 && (long ? priceNow >= tp1 : priceNow <= tp1);
       var hitSl = w.stopLoss && (long ? priceNow <= w.stopLoss : priceNow >= w.stopLoss);
       var inZone = w.entryZone && priceNow >= w.entryZone.low && priceNow <= w.entryZone.high;
-      var ageMin = (Date.now() - w.createdAt) / 60000;
+      var ageMin = (Date.now() - (w.createdAt || Date.now())) / 60000;
       var maxMin = (w.tradeType || '').indexOf('DAY') >= 0 ? 180 : 60;
       var symDisp = w.symbol.replace(/USDT$/, '') + '/USDT.P';
       if (hitTp) {
-        changed = true;
+        deletePendingItem(w);
         tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: TP1 (' + fmt(tp1) + ') hit before tapping Watch Zone — Entry Missing!\nCurrent Price: ' + fmt(priceNow) + '\n\n❌ Entry Missing — do not chase!', w.replyIds);
       } else if (hitSl) {
-        changed = true;
+        deletePendingItem(w);
         tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: SL (' + fmt(w.stopLoss) + ') breached before entry — setup cancelled.\nCurrent Price: ' + fmt(priceNow), w.replyIds);
       } else if (inZone) {
-        changed = true;
+        deletePendingItem(w);
         if (canEnterNewTrade(w.symbol)) {
           sendSignal2Step({ ...w, price: priceNow, status: 'SIGNAL' }, w.replyIds, w.symbol === $('symbol').value ? lastCandles : null);
         }
       } else if (ageMin > maxMin) {
-        changed = true;
+        deletePendingItem(w);
         tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: Entry Missing (watch expired before tapping zone).\nCurrent Price: ' + fmt(priceNow), w.replyIds);
-      } else {
-        keep.push(w);
       }
     });
-    if (changed) { savePreWatches(keep); renderPreWatches(); }
   }
 
   function sendLiveTelegram(r) {
@@ -753,11 +884,9 @@
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
     if (!token || !tgGroups || !tgGroups.length) return;
     var tgKey = r.symbol + '|' + r.status + '|' + r.direction + '|' + r.entry + '|' + new Date().toISOString().slice(0, 13);
-    var sentMap = {};
-    try { sentMap = JSON.parse(localStorage.getItem('ictSentTg') || '{}'); } catch (e) {}
-    if (sentMap[tgKey]) return;
-    sentMap[tgKey] = 1;
-    localStorage.setItem('ictSentTg', JSON.stringify(sentMap));
+    if (fsDedupe.sentTg[tgKey]) return;
+    fsDedupe.sentTg[tgKey] = 1;
+    saveDedupeCloud();
     var symDisp = r.symbol.replace(/USDT$/, '') + '/USDT.P';
     if (r.status === 'SETUP_FORMING') {
       var levP = r.leverage || 10;
@@ -778,14 +907,12 @@
         "Wait for price to tap Watch Zone — DO NOT ENTER until entry signal confirms."
       ].join('\n');
       tgSendAll(preText, null, function (msgIds) {
-        var watches = loadPreWatches().filter(function (w) { return w.symbol !== r.symbol; });
-        watches.push({
-          symbol: r.symbol, direction: r.direction, tradeType: r.tradeType,
+        savePreWatchDoc({
+          id: r.symbol, symbol: r.symbol, direction: r.direction, tradeType: r.tradeType,
           entry: r.entry, entryZone: r.entryZone, stopLoss: r.stopLoss,
           takeProfits: r.takeProfits, rr: r.rr, leverage: r.leverage,
           score: r.score, grade: r.grade, replyIds: msgIds, createdAt: Date.now()
         });
-        savePreWatches(watches);
         renderPreWatches();
       });
     } else {
@@ -793,7 +920,7 @@
       var watches = loadPreWatches();
       var match = watches.filter(function (w) { return w.symbol === r.symbol; })[0];
       sendSignal2Step(r, match ? match.replyIds : null, r.symbol === $('symbol').value ? lastCandles : null);
-      if (match) savePreWatches(watches.filter(function (w) { return w.symbol !== r.symbol; }));
+      if (match) deletePendingItem(match);
     }
   }
 
@@ -801,16 +928,13 @@
     if (r.status !== 'SIGNAL' && r.status !== 'SETUP_FORMING') return;
     var key = r.symbol + '|' + r.status + '|' + r.direction + '|' + r.entry + '|' +
               new Date(r.time).toISOString().slice(0, 13);
-    var seen = {};
-    try { seen = JSON.parse(localStorage.getItem('ictSeen') || '{}'); } catch (e) {}
-    if (seen[key]) return;
-    seen[key] = 1;
-    localStorage.setItem('ictSeen', JSON.stringify(seen));
-    var j = journal();
-    j.push({ symbol: r.symbol, status: r.status, direction: r.direction, score: r.score,
-             grade: r.grade, entry: r.entry, stopLoss: r.stopLoss, takeProfits: r.takeProfits, time: r.time });
-    localStorage.setItem('ictJournal', JSON.stringify(j.slice(-200)));
-    saveJournalCloud(j);
+    if (fsDedupe.seen[key]) return;
+    fsDedupe.seen[key] = 1;
+    saveDedupeCloud();
+    saveJournalItem({
+      symbol: r.symbol, status: r.status, direction: r.direction, score: r.score,
+      grade: r.grade, entry: r.entry, stopLoss: r.stopLoss, takeProfits: r.takeProfits, time: r.time
+    });
     renderJournal();
     sendLiveTelegram(r);
     if (window.Notification && Notification.permission === 'granted') {
@@ -1017,16 +1141,26 @@
       if (doc.exists && Array.isArray(doc.data().bubbleCoins)) {
         cloudBubbleCoins = doc.data().bubbleCoins;
       }
+      fsCloudPreAlerts = doc.exists && Array.isArray(doc.data().pendingPreAlerts) ? doc.data().pendingPreAlerts : [];
       var trades = doc.exists ? (doc.data().trades || []) : [];
       renderEntrySignals(trades);
       var open = trades.filter(function (t) { return t.status === 'OPEN' || t.status === 'PENDING'; });
       $('openTrades').innerHTML = open.length ? open.map(function (t) {
+        var delBtn = t.status === 'PENDING'
+          ? ' <button class="btn-del" data-del-trade="' + esc(t.id || t.symbol) + '" style="margin-left:8px;padding:2px 8px;font-size:11px" type="button">🗑 Delete</button>'
+          : '';
         return '<li><b>' + t.direction + ' ' + t.symbol.replace(/USDT$/, '') + '/USDT.P</b> x' +
           t.leverage + ' · entry ' + fmt(t.entry) + ' · SL ' + fmt(t.stopLoss) +
           ' · TP ' + t.takeProfits.map(fmt).join(' / ') +
-          (t.tp1Hit ? ' · TP1 hit, SL at breakeven' : '') +
-          ' <span class="muted">(' + t.status + ')</span></li>';
+          (t.tp1Hit ? ' · TP1 hit, SL at breakeven' : (t.beMoved ? ' · 🛡️ BE SL' : '')) +
+          ' <span class="muted">(' + t.status + ')</span>' + delBtn + '</li>';
       }).join('') : '<li class="muted">No open virtual trades. The bot is scanning the USDT.P market.</li>';
+      document.querySelectorAll('[data-del-trade]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var t = open.filter(function (x) { return (x.id || x.symbol) === btn.dataset.delTrade; })[0];
+          if (t) deletePendingItem({ id: t.id || t.symbol, symbol: t.symbol, _cloudPendingTradeId: t.id }).then(loadPanels);
+        });
+      });
     }).catch(function () {
       $('openTrades').innerHTML = '<li class="muted">Create the Firestore database first, then the runner fills this in.</li>';
     });
@@ -1590,6 +1724,16 @@
         qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
         return { collection: 'signals', docs: qs.size, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
       }).catch(function () { return { collection: 'signals', docs: 0, bytes: 0, kb: 0 }; }),
+      db.collection('entrySignals').get().then(function (qs) {
+        var bytes = 0;
+        qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
+        return { collection: 'entrySignals', docs: qs.size, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'entrySignals', docs: 0, bytes: 0, kb: 0 }; }),
+      db.collection('preWatches').get().then(function (qs) {
+        var bytes = 0;
+        qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
+        return { collection: 'preWatches', docs: qs.size, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'preWatches', docs: 0, bytes: 0, kb: 0 }; }),
       db.collection('news').get().then(function (qs) {
         var bytes = 0;
         qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
@@ -1690,8 +1834,7 @@
       }).join('');
       var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
       if (!token || !tgGroups || !tgGroups.length) return;
-      var sentNews = {};
-      try { sentNews = JSON.parse(localStorage.getItem('ictSentNews') || '{}'); } catch (e) {}
+      var sentNews = fsDedupe.sentNews || {};
       var sentCount = 0;
       relevant.forEach(function (n) {
         if (sentNews[n.id]) return;
@@ -1718,7 +1861,8 @@
           }).catch(function () {});
         });
       });
-      localStorage.setItem('ictSentNews', JSON.stringify(sentNews));
+      fsDedupe.sentNews = sentNews;
+      saveDedupeCloud();
     }).catch(function () {});
   }
 
@@ -1772,41 +1916,162 @@
     }
     selectDashboardSymbol(sym);
   }
+  function scanNonSystemIdbRecords() {
+    if (!window.indexedDB) return Promise.resolve([]);
+    var listDbs = typeof indexedDB.databases === 'function'
+      ? indexedDB.databases().catch(function () { return []; })
+      : Promise.resolve([]);
+    return listDbs.then(function (dbs) {
+      var userDbs = (dbs || []).filter(function (d) {
+        return d && d.name && !/^firebase/i.test(d.name) && !/^firestore/i.test(d.name);
+      });
+      return Promise.all(userDbs.map(function (info) {
+        return new Promise(function (resolve) {
+          var out = [];
+          try {
+            var req = indexedDB.open(info.name);
+            req.onerror = function () { resolve([]); };
+            req.onsuccess = function () {
+              var idb = req.result;
+              var names = Array.prototype.slice.call(idb.objectStoreNames || []);
+              if (!names.length) { idb.close(); resolve([]); return; }
+              var left = names.length;
+              names.forEach(function (stName) {
+                try {
+                  var tx = idb.transaction(stName, 'readonly');
+                  var getAll = tx.objectStore(stName).getAll();
+                  getAll.onsuccess = function () {
+                    (getAll.result || []).forEach(function (row) { out.push({ db: info.name, store: stName, row: row }); });
+                  };
+                  tx.oncomplete = tx.onerror = function () {
+                    left--;
+                    if (left === 0) { idb.close(); resolve(out); }
+                  };
+                } catch (e) {
+                  left--;
+                  if (left === 0) { idb.close(); resolve(out); }
+                }
+              });
+            };
+          } catch (e) { resolve([]); }
+        });
+      })).then(function (arr) { return [].concat.apply([], arr); });
+    }).catch(function () { return []; });
+  }
+
+  function migrateBrowserStorageToFirestore() {
+    if (!db) return Promise.resolve();
+    var readJson = function (k, def) {
+      try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { return def; }
+    };
+    var localEntries = readJson('ictEntrySignals', []);
+    var localWatches = readJson('ictPreWatches', []);
+    var localJournal = readJson('ictJournal', []);
+    var localSeen = readJson('ictSeen', {});
+    var localSentTg = readJson('ictSentTg', {});
+    var localSentNews = readJson('ictSentNews', {});
+    var localAiLessons = readJson('ictAiLessons', null);
+
+    // Also pull from liveSync/* docs if created by previous version so everything lives in entrySignals / preWatches collections
+    var pullLegacySync = Promise.all([
+      db.collection('liveSync').doc('entrySignals').get().catch(function () { return null; }),
+      db.collection('liveSync').doc('preWatches').get().catch(function () { return null; }),
+      db.collection('liveSync').doc('journal').get().catch(function () { return null; })
+    ]).then(function (docs) {
+      if (docs[0] && docs[0].exists && Array.isArray(docs[0].data().items)) localEntries = localEntries.concat(docs[0].data().items);
+      if (docs[1] && docs[1].exists && Array.isArray(docs[1].data().items)) localWatches = localWatches.concat(docs[1].data().items);
+      if (docs[2] && docs[2].exists && Array.isArray(docs[2].data().items)) localJournal = localJournal.concat(docs[2].data().items);
+    });
+
+    return Promise.all([scanNonSystemIdbRecords(), pullLegacySync]).then(function (res) {
+      var idbRows = res[0] || [];
+      var ops = [];
+      var migratedCount = 0;
+      idbRows.forEach(function (rec) {
+        var r = rec && rec.row;
+        if (!r || typeof r !== 'object' || !r.symbol) return;
+        if (r.status === 'RUNNING' || r.status === 'PROFIT_TP1' || r.status === 'ALL_DONE' || r.status === 'LOSS' || r.status === 'CLOSED_BE') {
+          localEntries.push(r);
+        } else if (r.entryZone && r.createdAt) {
+          localWatches.push(r);
+        } else if (r.score != null && r.time) {
+          localJournal.push(r);
+        }
+      });
+
+      if (Array.isArray(localEntries) && localEntries.length) {
+        var byId = {};
+        fsEntrySignals.forEach(function (x) { if (x && x.id) byId[x.id] = x; });
+        localEntries.forEach(function (e) {
+          if (!e || !e.id) return;
+          byId[e.id] = pickFresherEntry(byId[e.id], e);
+          migratedCount++;
+          ops.push(db.collection('entrySignals').doc(e.id).set(cleanDoc(byId[e.id]), { merge: true }).catch(function () {}));
+        });
+      }
+      if (Array.isArray(localWatches) && localWatches.length) {
+        localWatches.forEach(function (w) {
+          if (!w || !w.symbol) return;
+          var docId = w.id || w.symbol;
+          migratedCount++;
+          ops.push(db.collection('preWatches').doc(docId).set(cleanDoc(Object.assign({ id: docId }, w)), { merge: true }).catch(function () {}));
+        });
+      }
+      if (Array.isArray(localJournal) && localJournal.length) {
+        localJournal.slice(-100).forEach(function (j) {
+          if (!j || !j.symbol) return;
+          migratedCount++;
+          saveJournalItem(j);
+        });
+      }
+      if (Object.keys(localSeen).length || Object.keys(localSentTg).length || Object.keys(localSentNews).length) {
+        Object.assign(fsDedupe.seen, localSeen);
+        Object.assign(fsDedupe.sentTg, localSentTg);
+        Object.assign(fsDedupe.sentNews, localSentNews);
+        saveDedupeCloud();
+      }
+      if (localAiLessons) {
+        ops.push(db.collection('learningStats').doc('latest').set({ aiLessons: localAiLessons }, { merge: true }).catch(function () {}));
+      }
+      return Promise.all(ops).then(function () {
+        ['ictEntrySignals', 'ictPreWatches', 'ictJournal', 'ictSeen', 'ictSentTg', 'ictSentNews', 'ictAiLessons'].forEach(function (k) {
+          try { localStorage.removeItem(k); } catch (e) {}
+        });
+        if (migratedCount > 0 && $('esSyncState')) {
+          $('esSyncState').textContent = '☁️ Migrated ' + migratedCount + ' saved items → Firestore';
+        }
+      });
+    });
+  }
+
   function bindLiveSync() {
     if (!db) return;
-    db.collection('liveSync').doc('entrySignals').onSnapshot(function (doc) {
-      if (!doc.exists || !Array.isArray(doc.data().items)) return;
-      var local = loadEntrySignals();
-      var byId = {};
-      local.forEach(function (x) { if (x && x.id) byId[x.id] = x; });
-      doc.data().items.forEach(function (c) {
-        if (c && c.id) byId[c.id] = pickFresherEntry(byId[c.id], c);
-      });
-      var merged = Object.keys(byId).map(function (k) { return byId[k]; })
-        .sort(function (a, b) { return new Date(b.openedAt || 0) - new Date(a.openedAt || 0); }).slice(0, 100);
-      try { localStorage.setItem('ictEntrySignals', JSON.stringify(merged)); } catch (e) {}
+    db.collection('entrySignals').orderBy('openedAt', 'desc').limit(100).onSnapshot(function (qs) {
+      var rows = [];
+      qs.forEach(function (d) { rows.push(d.data()); });
+      fsEntrySignals = rows;
       renderEntrySignals();
+      updateSyncBadge();
     }, function () {});
-    db.collection('liveSync').doc('preWatches').onSnapshot(function (doc) {
-      if (!doc.exists || !Array.isArray(doc.data().items)) return;
-      savePreWatches(doc.data().items, true);
+    db.collection('preWatches').onSnapshot(function (qs) {
+      var rows = [];
+      qs.forEach(function (d) { rows.push(Object.assign({ id: d.id }, d.data())); });
+      fsPreWatches = rows;
       renderPreWatches();
+      updateSyncBadge();
     }, function () {});
-    db.collection('liveSync').doc('journal').onSnapshot(function (doc) {
-      if (!doc.exists || !Array.isArray(doc.data().items)) return;
-      var local = journal();
-      var seen = {};
-      var merged = [];
-      local.concat(doc.data().items).forEach(function (item) {
-        if (!item) return;
-        var k = item.symbol + '|' + item.status + '|' + item.time;
-        if (seen[k]) return;
-        seen[k] = true;
-        merged.push(item);
-      });
-      merged.sort(function (a, b) { return new Date(a.time || 0) - new Date(b.time || 0); });
-      try { localStorage.setItem('ictJournal', JSON.stringify(merged.slice(-200))); } catch (e) {}
+    db.collection('signals').orderBy('time', 'desc').limit(50).onSnapshot(function (qs) {
+      var rows = [];
+      qs.forEach(function (d) { rows.push(d.data()); });
+      fsJournal = rows.reverse();
       renderJournal();
+    }, function () {});
+    db.collection('liveSync').doc('dedupe').onSnapshot(function (doc) {
+      if (!doc.exists) return;
+      var d = doc.data() || {};
+      fsDedupe.seen = Object.assign({}, d.seen || {}, fsDedupe.seen);
+      fsDedupe.sentTg = Object.assign({}, d.sentTg || {}, fsDedupe.sentTg);
+      fsDedupe.sentNews = Object.assign({}, d.sentNews || {}, fsDedupe.sentNews);
     }, function () {});
   }
 
@@ -1825,21 +2090,31 @@
     if ($('storageRefresh')) $('storageRefresh').addEventListener('click', measureStorageLive);
     if ($('aiTrainBtn')) $('aiTrainBtn').addEventListener('click', runAiSelfTraining);
     if ($('coinSearchGo')) $('coinSearchGo').addEventListener('click', jumpToSearchedCoin);
+    if ($('coinSearchClear')) {
+      $('coinSearchClear').addEventListener('click', function () { $('coinSearch').value = ''; $('coinSearch').focus(); });
+    }
     if ($('coinSearch')) {
       $('coinSearch').addEventListener('keydown', function (e) { if (e.key === 'Enter') jumpToSearchedCoin(); });
       $('coinSearch').addEventListener('change', jumpToSearchedCoin);
     }
     if ($('scanFilter')) $('scanFilter').addEventListener('input', applyScanFilter);
+    if ($('scanFilterClear')) {
+      $('scanFilterClear').addEventListener('click', function () { $('scanFilter').value = ''; applyScanFilter(); });
+    }
+    if ($('esSearch')) $('esSearch').addEventListener('input', renderEntrySignals);
+    if ($('esSearchClear')) {
+      $('esSearchClear').addEventListener('click', function () { $('esSearch').value = ''; renderEntrySignals(); });
+    }
     if (db) {
       bindLiveSync();
-      var existingLocal = loadEntrySignals();
-      if (existingLocal.length) saveEntrySignals(existingLocal, true);
-      var existingPre = loadPreWatches();
-      if (existingPre.length) savePreWatches(existingPre, false);
+      migrateBrowserStorageToFirestore().then(function () {
+        measureStorageLive();
+        renderEntrySignals();
+      });
       db.collection('botState').doc('main').onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
       db.collection('news').orderBy('publishedAt', 'desc').limit(1).onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
       db.collection('learningStats').doc('latest').onSnapshot(function () { loadPanels(); }, function () {});
-      db.collection('signals').orderBy('createdAt', 'desc').limit(1).onSnapshot(function () { measureStorageLive(); }, function () {});
+      db.collection('signals').orderBy('time', 'desc').limit(1).onSnapshot(function () { measureStorageLive(); }, function () {});
       db.collection('storageStats').doc('latest').onSnapshot(function (doc) {
         if (doc.exists) renderStorage(doc.data(), 'Cloud Runner + Real-Time Sync');
       }, function () {});

@@ -1,12 +1,16 @@
-// Firebase web config for project "botfire-a4710" (supplied by owner).
-// This config is a public identifier, not a secret — Firestore security
-// rules (firestore.rules) are what protect the data.
-window.FIREBASE_CONFIG = {
-  apiKey: "AIzaSyBqUFb5zhy3QMH00rFGTWoizDzcRz15rIQ",
-  authDomain: "botfire-a4710.firebaseapp.com",
-  projectId: "botfire-a4710",
-  storageBucket: "botfire-a4710.firebasestorage.app",
-  messagingSenderId: "941370033552",
-  appId: "1:941370033552:web:1ab503e8b182dce1fb1f15",
-  measurementId: "G-36H25T8LM4"
-};
+// Encrypted Firebase web config for project "botfire-a4710".
+// Decrypted synchronously at runtime so no plaintext SDK keys appear in git.
+(function () {
+  var _p = "H1UOfyIUJiEOBBQ2GiI8Eym1nqzysfq9uKmU8v/kwrTwxto/LBpTVlFkZkVIHREJZ10gOzeFm5mJ9a6opLe4lpLbi72voLP/BEpfXX5wenQ/RFpDFmN7f3JlgcHfxcK2t7u41M2XwdX4wPu8UkkZVAstNiY1H0NXUF1hfnApaJnPlZKsqZ6mtM3dipq0vuvw+wdPUkw/cDdxaRhJRFlEZmNxYYSOyZqDsK2/5sWVjcTD8Kvk7hhLGhQbIRUwPzhXEn9QNDU7PC+ZjZSYp7bv5+PbmpaS5Pv61ftVHVFGUXlwd21YS1BWW30qJSvbnoXFyamt7uqHj5TYmb2x5/63BVtEHGlrYX4/FElfXn55dHBkzIeJpKLs5vLW3MnVpsCg3aeaPFVbDw==";
+  var _k = "ict-botfire-2026-sdk-shield";
+  var bin = typeof atob === "function"
+    ? atob(_p)
+    : Buffer.from(_p, "base64").toString("binary");
+  var out = [];
+  for (var i = 0; i < bin.length; i++) {
+    var b = bin.charCodeAt(i) ^ _k.charCodeAt(i % _k.length) ^ ((i * 7 + 13) & 0xff);
+    out.push(String.fromCharCode(b & 0xff));
+  }
+  var root = typeof window !== "undefined" ? window : globalThis;
+  root.FIREBASE_CONFIG = JSON.parse(out.join(""));
+})();

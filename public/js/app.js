@@ -502,12 +502,17 @@
     try { localStorage.setItem('ictEntrySignals', JSON.stringify(list.slice(-100))); } catch (e) {}
   }
 
-  function renderEntrySignals(cloudTrades) {
+  var lastCloudTrades = [];
+  function slDateStr(d) {
+    return new Date(d || Date.now()).toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
+  }
+  function mergedEntrySignals(cloudTrades) {
+    if (cloudTrades) lastCloudTrades = cloudTrades;
     var local = loadEntrySignals();
     var byId = {};
     local.forEach(function (x) { byId[x.id] = x; });
-    (cloudTrades || []).forEach(function (t) {
-      if (!t || !t.id) return;
+    (lastCloudTrades || []).forEach(function (t) {
+      if (!t || !t.id || t.status === 'PENDING' || t.result === 'EXPIRED' || t.result === 'INVALIDATED') return;
       if (!byId[t.id]) {
         var st = t.result === 'WIN_TP2' ? 'ALL_DONE'
           : (t.result === 'LOSS_SL' ? 'LOSS'
@@ -521,24 +526,58 @@
         };
       }
     });
-    var all = Object.keys(byId).map(function (k) { return byId[k]; })
+    return Object.keys(byId).map(function (k) { return byId[k]; })
       .sort(function (a, b) { return new Date(b.openedAt || 0) - new Date(a.openedAt || 0); });
-    var running = 0, profit = 0, allDone = 0, loss = 0, netRoi = 0;
+  }
+
+  function canEnterNewTrade(symbol) {
+    var all = mergedEntrySignals();
+    var today = slDateStr();
+    var running = all.filter(function (s) { return s.status === 'RUNNING' || s.status === 'PROFIT_TP1'; });
+    var daily = all.filter(function (s) { return slDateStr(s.openedAt) === today; });
+    var coinBusy = running.some(function (s) { return s.symbol === symbol; });
+    return !coinBusy && running.length < 6 && daily.length < 6;
+  }
+
+  function renderPreWatches(pMap) {
+    var el = $('preWatchBody');
+    if (!el) return;
+    var watches = loadPreWatches();
+    el.innerHTML = watches.length ? watches.map(function (w) {
+      var lp = (pMap && pMap[w.symbol]) || w.livePrice || w.entry;
+      var ageMin = Math.max(0, Math.round((Date.now() - (w.createdAt || Date.now())) / 60000));
+      var tp1 = w.takeProfits && w.takeProfits[0];
+      return '<tr><td><b>' + esc(w.symbol.replace(/USDT$/, '') + '/USDT.P') + '</b><br><span class="muted" style="font-size:11px">' + esc(w.tradeType || 'SCALP') + ' · ' + ageMin + 'm</span></td>' +
+        '<td>' + esc(w.direction) + ' <b>x' + (w.leverage || 10) + '</b></td>' +
+        '<td>' + (w.entryZone ? fmt(w.entryZone.low) + ' – ' + fmt(w.entryZone.high) : fmt(w.entry)) + '</td>' +
+        '<td><b>' + fmt(lp) + '</b></td>' +
+        '<td><span style="color:var(--red)">' + fmt(w.stopLoss) + '</span> / <span style="color:var(--green)">' + fmt(tp1) + '</span></td>' +
+        '<td><span class="pill WATCH">⏳ READY (DON\'T ENTER)</span></td></tr>';
+    }).join('') : '<tr><td colspan="6" class="muted">No 5-min pre-signal setups watching right now.</td></tr>';
+  }
+
+  function renderEntrySignals(cloudTrades) {
+    var all = mergedEntrySignals(cloudTrades);
+    var today = slDateStr();
+    var running = 0, daily = 0, profit = 0, allDone = 0, loss = 0, netRoi = 0;
     all.forEach(function (s) {
-      if (s.status === 'RUNNING') running++;
-      else if (s.status === 'PROFIT_TP1') profit++;
+      if (s.status === 'RUNNING' || s.status === 'PROFIT_TP1') running++;
+      if (slDateStr(s.openedAt) === today) daily++;
+      if (s.status === 'PROFIT_TP1') profit++;
       else if (s.status === 'ALL_DONE') { profit++; allDone++; }
       else if (s.status === 'LOSS') loss++;
       netRoi += Number(s.roi || 0);
     });
     if ($('esRunning')) {
-      $('esRunning').textContent = String(running);
+      $('esRunning').textContent = running + ' / 6';
+      if ($('esDaily')) $('esDaily').textContent = daily + ' / 6';
       $('esProfit').textContent = String(profit);
       $('esAllDone').textContent = String(allDone);
       $('esLoss').textContent = String(loss);
       $('esNetRoi').textContent = (netRoi >= 0 ? '+' : '') + netRoi.toFixed(1) + '%';
       $('esNetRoi').style.color = netRoi >= 0 ? 'var(--green)' : 'var(--red)';
     }
+    renderPreWatches();
     if (!$('entrySignalsBody')) return;
     $('entrySignalsBody').innerHTML = all.length ? all.map(function (s) {
       var lev = s.leverage || 10;
@@ -564,12 +603,17 @@
     }).join('') : '<tr><td colspan="7" class="muted">No sent entry signals yet — live signals will appear here automatically.</td></tr>';
   }
 
+  var esPolling = false;
   function pollEntrySignals() {
+    if (esPolling) return;
     var list = loadEntrySignals();
     var active = list.filter(function (s) { return s.status === 'RUNNING' || s.status === 'PROFIT_TP1'; });
-    if (!active.length) { renderEntrySignals(); return; }
+    var watches = loadPreWatches();
+    if (!active.length && !watches.length) { renderEntrySignals(); return; }
+    esPolling = true;
     var syms = [];
     active.forEach(function (s) { if (syms.indexOf(s.symbol) < 0) syms.push(s.symbol); });
+    watches.forEach(function (w) { if (syms.indexOf(w.symbol) < 0) syms.push(w.symbol); });
     Promise.all(syms.map(function (sym) {
       return fetch(FAPI + '/fapi/v1/ticker/price?symbol=' + sym)
         .then(function (r) { return r.json(); })
@@ -578,6 +622,9 @@
     })).then(function (pairs) {
       var pMap = {};
       pairs.forEach(function (x) { if (x[1] !== null) pMap[x[0]] = x[1]; });
+      watches.forEach(function (w) {
+        if (pMap[w.symbol]) { w.livePrice = pMap[w.symbol]; checkPreWatches(w.symbol, pMap[w.symbol]); }
+      });
       var changed = false;
       list.forEach(function (s) {
         if (s.status !== 'RUNNING' && s.status !== 'PROFIT_TP1') return;
@@ -614,11 +661,13 @@
       });
       if (changed) saveEntrySignals(list);
       renderEntrySignals();
+      renderPreWatches(pMap);
       if ($('entriesUpdated')) $('entriesUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString();
-    });
+    }).catch(function () {}).then(function () { esPolling = false; });
   }
 
   function sendSignal2Step(r, replyMap, candles) {
+    if (!canEnterNewTrade(r.symbol)) return;
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
     if (!token || !tgGroups || !tgGroups.length) return;
     var lev = r.leverage || 10;
@@ -680,7 +729,9 @@
         tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: SL (' + fmt(w.stopLoss) + ') breached before entry — setup cancelled.\nCurrent Price: ' + fmt(priceNow), w.replyIds);
       } else if (inZone) {
         changed = true;
-        sendSignal2Step({ ...w, price: priceNow, status: 'SIGNAL' }, w.replyIds, w.symbol === $('symbol').value ? lastCandles : null);
+        if (canEnterNewTrade(w.symbol)) {
+          sendSignal2Step({ ...w, price: priceNow, status: 'SIGNAL' }, w.replyIds, w.symbol === $('symbol').value ? lastCandles : null);
+        }
       } else if (ageMin > maxMin) {
         changed = true;
         tgSendAll('⚠️ ENTRY MISSED — DO NOT ENTER\n\n' + symDisp + ' (' + w.direction + ')\nReason: Entry Missing (watch expired before tapping zone).\nCurrent Price: ' + fmt(priceNow), w.replyIds);
@@ -688,7 +739,7 @@
         keep.push(w);
       }
     });
-    if (changed) savePreWatches(keep);
+    if (changed) { savePreWatches(keep); renderPreWatches(); }
   }
 
   function sendLiveTelegram(r) {
@@ -728,8 +779,10 @@
           score: r.score, grade: r.grade, replyIds: msgIds, createdAt: Date.now()
         });
         savePreWatches(watches);
+        renderPreWatches();
       });
     } else {
+      if (!canEnterNewTrade(r.symbol)) return;
       var watches = loadPreWatches();
       var match = watches.filter(function (w) { return w.symbol === r.symbol; })[0];
       sendSignal2Step(r, match ? match.replyIds : null, r.symbol === $('symbol').value ? lastCandles : null);

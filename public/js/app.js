@@ -683,6 +683,14 @@
     $('tgQrStatus').textContent = 'Selected ' + $('tgName').value + ' (' + opt.value + ') — click "Add Telegram group" above to save.';
   });
 
+  function tickClocks() {
+    var kz = ICTEngine.killZone(new Date());
+    $('slTime').textContent = kz.sriLankaTime;
+    $('nyTime').textContent = kz.newYorkTime;
+    $('kzName').textContent = kz.inKillZone ? kz.active.join(' + ') : 'Outside kill zone';
+    $('kzClock').className = 'clock' + (kz.inKillZone ? ' live' : '');
+  }
+
   function startApp() {
     if (started) return;
     started = true;

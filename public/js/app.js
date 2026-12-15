@@ -322,14 +322,26 @@
 
   function renderTvFullChart(symbol, interval) {
     var container = $('tvFullChart');
-    if (!container || !window.TradingView) return;
+    if (!container) return;
     var tvSym = 'BINANCE:' + symbol + '.P';
     var tvTf = TV_TF_MAP[interval] || '5';
     var key = tvSym + '@' + tvTf;
     if (lastTvWidgetKey === key && container.children.length) return;
     lastTvWidgetKey = key;
     container.innerHTML = '';
-    new window.TradingView.widget({
+    var wrap = document.createElement('div');
+    wrap.className = 'tradingview-widget-container';
+    wrap.style.width = '100%';
+    wrap.style.height = '100%';
+    var inner = document.createElement('div');
+    inner.className = 'tradingview-widget-container__widget';
+    inner.style.width = '100%';
+    inner.style.height = '100%';
+    var script = document.createElement('script');
+    script.type = 'text/javascript';
+    script.async = true;
+    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+    script.text = JSON.stringify({
       autosize: true,
       symbol: tvSym,
       interval: tvTf,
@@ -337,10 +349,13 @@
       theme: 'dark',
       style: '1',
       locale: 'en',
-      enable_publishing: false,
       allow_symbol_change: true,
-      container_id: 'tvFullChart'
+      calendar: false,
+      support_host: 'https://www.tradingview.com'
     });
+    wrap.appendChild(inner);
+    wrap.appendChild(script);
+    container.appendChild(wrap);
   }
 
   function drawChart() {

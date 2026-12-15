@@ -22,6 +22,7 @@ function openTrade(result, now) {
     killZone: result.killZone.active,
     manipulation: result.manipulation ? result.manipulation.type : null,
     tp1Hit: false,
+    beMoved: false,
     openedAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + 2 * 3600 * 1000).toISOString(),
     closedAt: null,
@@ -72,14 +73,21 @@ function advance(trade, price, now) {
   const slHit = long ? price <= trade.stopLoss : price >= trade.stopLoss;
   const tp2Hit = long ? price >= trade.takeProfits[1] : price <= trade.takeProfits[1];
   const tp1Hit = long ? price >= trade.takeProfits[0] : price <= trade.takeProfits[0];
+  const stats = pnl(trade, price);
   if (tp2Hit) return close(trade, 'WIN_TP2', price, now);
   if (slHit) {
-    return close(trade, trade.tp1Hit ? 'WIN_TP1_BE' : 'LOSS_SL', price, now);
+    return close(trade, (trade.tp1Hit || trade.beMoved) ? 'WIN_TP1_BE' : 'LOSS_SL', price, now);
   }
   if (tp1Hit && !trade.tp1Hit) {
     trade.tp1Hit = true;
+    trade.beMoved = true;
     trade.stopLoss = trade.entry; // breakeven
     return { type: 'TP1', trade, price };
+  }
+  if (!trade.beMoved && !trade.tp1Hit && stats.leveragedPnlPercent >= 15) {
+    trade.beMoved = true;
+    trade.stopLoss = trade.entry;
+    return { type: 'BE_MOVE', trade, price };
   }
   return null;
 }

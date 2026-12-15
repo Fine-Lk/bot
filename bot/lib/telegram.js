@@ -77,6 +77,22 @@ function slHitMessage(trade, priceNow) {
   ].join('\n');
 }
 
+function beMoveMessage(trade, priceNow) {
+  const move = trade.direction === 'LONG'
+    ? (priceNow - trade.entry) / trade.entry * 100
+    : (trade.entry - priceNow) / trade.entry * 100;
+  const lev = trade.leverage || 10;
+  return [
+    '🛡️ MOVE STOP LOSS TO BREAKEVEN (15%–20% PROFIT RULE)',
+    '',
+    displaySymbol(trade.symbol) + ' (' + trade.direction + ' · x' + lev + ')',
+    'ENTRY PRICE: ' + fmt(trade.entry) + ' → NOW: ' + fmt(priceNow),
+    'PROFIT: ' + pct(move) + ' · LEVERAGED ROI: ' + pct(move * lev),
+    '',
+    '✅ ACTION: Move Stop Loss to Entry Price (' + fmt(trade.entry) + ') — Trade is now Risk-Free!'
+  ].join('\n');
+}
+
 function updateMessage(trade, text) {
   return 'ℹ️ UPDATE\n\n' + displaySymbol(trade.symbol) + ' ' + trade.direction + '\n' + text;
 }
@@ -232,7 +248,7 @@ async function broadcastSignal(destinations, r, ai, candles, token, replyMap) {
 }
 
 module.exports = {
-  entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage,
+  entryMessage, tpHitMessage, slHitMessage, beMoveMessage, updateMessage, newsMessage,
   dailyScheduleMessage, preSignalMessage, entryMissedMessage, storageAlertMessage,
   signalIncomingText, broadcastSignal,
   sendTo, broadcast, broadcastDetail, fmt, pct

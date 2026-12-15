@@ -122,6 +122,11 @@
   <!-- ============ DASHBOARD ============ -->
   <section class="tabpage active" id="tab-dashboard">
     <div class="controls">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <input id="coinSearch" list="coinSearchList" placeholder="🔍 Search coin (BTC, NEAR, XMR…)" autocomplete="off" style="min-width:210px">
+        <datalist id="coinSearchList"></datalist>
+        <button class="btn" id="coinSearchGo" type="button">Search</button>
+      </div>
       <select id="symbol">
         <option value="BTCUSDT">BTC / USDT.P</option>
         <option value="ETHUSDT">ETH / USDT.P</option>
@@ -201,7 +206,10 @@
       <div class="card wide">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <h2 style="margin:0">CryptoBubbles + USDT.P live scanner &amp; analysis process (click a coin to open)</h2>
-          <span id="scanCountdown" class="pill WATCH" style="font-size:12px">Next scan: --:--</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input id="scanFilter" placeholder="Filter coins…" autocomplete="off" style="max-width:160px;padding:5px 10px;font-size:12px">
+            <span id="scanCountdown" class="pill WATCH" style="font-size:12px">Next scan: --:--</span>
+          </div>
         </div>
         <div id="bubbleChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>
         <pre id="scanLog" class="tree" style="max-height:170px;margin-bottom:12px;font-size:12px">Waiting for live scan…</pre>

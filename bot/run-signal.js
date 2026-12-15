@@ -95,6 +95,9 @@ async function runOnce(env, kv) {
         await telegram.broadcast(destinations, 'update',
           telegram.updateMessage(trade, 'Entry filled at ' + telegram.fmt(price) +
             '. Virtual trade is live.'), token, trade.replyIds);
+      } else if (ev.type === 'BE_MOVE') {
+        await telegram.broadcast(destinations, 'update',
+          telegram.beMoveMessage(trade, price), token, trade.replyIds);
       } else if (ev.type === 'TP1') {
         await telegram.broadcast(destinations, 'update',
           telegram.tpHitMessage(trade, 1, price), token, trade.replyIds);
@@ -106,8 +109,8 @@ async function runOnce(env, kv) {
           telegram.slHitMessage(trade, price), token, trade.replyIds);
       } else if (ev.type === 'WIN_TP1_BE') {
         await telegram.broadcast(destinations, 'update',
-          telegram.updateMessage(trade, 'TP1 was hit (Profit Trade), price returned to breakeven: ' +
-            telegram.pct(trade.pnlPercent) + ' (' + trade.rMultiple + 'R).'), token, trade.replyIds);
+          telegram.updateMessage(trade, (trade.tp1Hit ? 'TP1 was hit (Profit Trade)' : 'SL was moved to Breakeven (15%–20% rule)') +
+            ', price returned to entry: ' + telegram.pct(trade.pnlPercent) + ' (' + trade.rMultiple + 'R). Coin unlocked.'), token, trade.replyIds);
       } else {
         await telegram.broadcast(destinations, 'update',
           telegram.updateMessage(trade, 'Setup ' + ev.type.toLowerCase() +

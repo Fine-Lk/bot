@@ -421,11 +421,23 @@
         '<span class="muted">' + new Date(s.time).toLocaleString() + '</span></li>';
     }).join('');
   }
+  function saveJournalCloud(list) {
+    if (!db) return;
+    db.collection('liveSync').doc('journal').set({
+      items: (list || []).slice(-100), updatedAt: new Date().toISOString()
+    }).catch(function () {});
+  }
   function loadPreWatches() {
     try { return JSON.parse(localStorage.getItem('ictPreWatches') || '[]'); } catch (e) { return []; }
   }
-  function savePreWatches(list) {
-    try { localStorage.setItem('ictPreWatches', JSON.stringify(list.slice(-30))); } catch (e) {}
+  function savePreWatches(list, skipCloud) {
+    var trimmed = (list || []).slice(-30);
+    try { localStorage.setItem('ictPreWatches', JSON.stringify(trimmed)); } catch (e) {}
+    if (!skipCloud && db) {
+      db.collection('liveSync').doc('preWatches').set({
+        items: trimmed, updatedAt: new Date().toISOString()
+      }).catch(function () {});
+    }
   }
   function tgSendAll(text, replyMap, onDone) {
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
@@ -449,11 +461,34 @@
     });
   }
 
+  var lastEntryCloudPush = 0;
+  function statusRank(st) {
+    if (st === 'ALL_DONE' || st === 'LOSS' || st === 'CLOSED_BE') return 4;
+    if (st === 'PROFIT_TP1') return 2;
+    return 1;
+  }
+  function pickFresherEntry(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    var ra = statusRank(a.status), rb = statusRank(b.status);
+    var win = rb > ra ? b : (ra > rb ? a : (b.beMoved && !a.beMoved ? b : (Number(b.updatedAtMs || 0) >= Number(a.updatedAtMs || 0) ? b : a)));
+    var other = win === a ? b : a;
+    if ((!win.replyIds || !Object.keys(win.replyIds).length) && other.replyIds) win.replyIds = other.replyIds;
+    if (!win.beMoved && other.beMoved) { win.beMoved = true; win.stopLoss = win.entry; }
+    return win;
+  }
   function loadEntrySignals() {
     try { return JSON.parse(localStorage.getItem('ictEntrySignals') || '[]'); } catch (e) { return []; }
   }
-  function saveEntrySignals(list) {
-    try { localStorage.setItem('ictEntrySignals', JSON.stringify(list.slice(-100))); } catch (e) {}
+  function saveEntrySignals(list, forceCloud) {
+    var trimmed = (list || []).slice(-100);
+    try { localStorage.setItem('ictEntrySignals', JSON.stringify(trimmed)); } catch (e) {}
+    if (db && (forceCloud || Date.now() - lastEntryCloudPush >= 45000)) {
+      lastEntryCloudPush = Date.now();
+      db.collection('liveSync').doc('entrySignals').set({
+        items: trimmed, updatedAt: new Date().toISOString()
+      }).catch(function () {});
+    }
   }
 
   var lastCloudTrades = [];
@@ -464,22 +499,21 @@
     if (cloudTrades) lastCloudTrades = cloudTrades;
     var local = loadEntrySignals();
     var byId = {};
-    local.forEach(function (x) { byId[x.id] = x; });
+    local.forEach(function (x) { if (x && x.id) byId[x.id] = x; });
     (lastCloudTrades || []).forEach(function (t) {
       if (!t || !t.id || t.status === 'PENDING' || t.result === 'EXPIRED' || t.result === 'INVALIDATED') return;
-      if (!byId[t.id]) {
-        var st = t.result === 'WIN_TP2' ? 'ALL_DONE'
-          : (t.result === 'LOSS_SL' ? 'LOSS'
-          : (t.result === 'WIN_TP1_BE' ? 'CLOSED_BE'
-          : (t.tp1Hit ? 'PROFIT_TP1' : 'RUNNING')));
-        byId[t.id] = {
-          id: t.id, symbol: t.symbol, direction: t.direction, leverage: t.leverage || 10,
-          entry: t.entry, livePrice: t.entry, stopLoss: t.originalStopLoss || t.stopLoss,
-          takeProfits: t.takeProfits || [], tp1Hit: !!t.tp1Hit, status: st,
-          roi: t.leveragedPnlPercent != null ? t.leveragedPnlPercent : 0,
-          tradeType: t.tradeType || 'SCALP', openedAt: t.openedAt
-        };
-      }
+      var st = t.result === 'WIN_TP2' ? 'ALL_DONE'
+        : (t.result === 'LOSS_SL' ? 'LOSS'
+        : (t.result === 'WIN_TP1_BE' ? 'CLOSED_BE'
+        : (t.tp1Hit ? 'PROFIT_TP1' : 'RUNNING')));
+      var mapped = {
+        id: t.id, symbol: t.symbol, direction: t.direction, leverage: t.leverage || 10,
+        entry: t.entry, livePrice: t.entry, stopLoss: t.beMoved || t.tp1Hit ? t.entry : (t.originalStopLoss || t.stopLoss),
+        takeProfits: t.takeProfits || [], tp1Hit: !!t.tp1Hit, beMoved: !!t.beMoved, status: st,
+        roi: t.leveragedPnlPercent != null ? t.leveragedPnlPercent : 0,
+        tradeType: t.tradeType || 'SCALP', openedAt: t.openedAt
+      };
+      byId[t.id] = pickFresherEntry(byId[t.id], mapped);
     });
     return Object.keys(byId).map(function (k) { return byId[k]; })
       .sort(function (a, b) { return new Date(b.openedAt || 0) - new Date(a.openedAt || 0); });
@@ -546,9 +580,9 @@
       var roiCol = roi >= 0 ? 'var(--green)' : 'var(--red)';
       var badge = s.status === 'ALL_DONE' ? '<span class="pill SIGNAL">🏆 ALL TARGETS DONE</span>'
         : (s.status === 'CLOSED_BE' ? '<span class="pill SIGNAL">🟢 PROFIT TRADE (BE)</span>'
-        : (s.status === 'PROFIT_TP1' ? '<span class="pill SIGNAL">🟢 PROFIT TRADE (TP1)</span>'
+        : (s.status === 'PROFIT_TP1' ? '<span class="pill SIGNAL">🟢 PROFIT TRADE (TP1 · 🛡️ BE SL)</span>'
         : (s.status === 'LOSS' ? '<span class="pill" style="background:rgba(239,68,68,.2);color:var(--red)">🔴 LOSS (SL HIT)</span>'
-        : '<span class="pill SETUP_FORMING">🔵 RUNNING</span>')));
+        : (s.beMoved ? '<span class="pill SETUP_FORMING">🔵 RUNNING · 🛡️ BE SL</span>' : '<span class="pill SETUP_FORMING">🔵 RUNNING</span>'))));
       return '<tr><td><b>' + esc(s.symbol.replace(/USDT$/, '') + '/USDT.P') + '</b><br><span class="muted" style="font-size:11px">' + esc(s.tradeType || 'SCALP') + '</span></td>' +
         '<td>' + esc(s.direction) + ' <b>x' + lev + '</b></td>' +
         '<td>' + fmt(s.entry) + ' → <b>' + fmt(s.livePrice || s.entry) + '</b></td>' +
@@ -582,12 +616,14 @@
         if (pMap[w.symbol]) { w.livePrice = pMap[w.symbol]; checkPreWatches(w.symbol, pMap[w.symbol]); }
       });
       var changed = false;
+      var milestoneChanged = false;
       list.forEach(function (s) {
         if (s.status !== 'RUNNING' && s.status !== 'PROFIT_TP1') return;
         var price = pMap[s.symbol];
         if (!price) return;
         changed = true;
         s.livePrice = price;
+        s.updatedAtMs = Date.now();
         var long = s.direction === 'LONG';
         var move = long ? (price - s.entry) / s.entry * 100 : (s.entry - price) / s.entry * 100;
         s.roi = +(move * (s.leverage || 10)).toFixed(2);
@@ -599,23 +635,37 @@
         var symDisp = s.symbol.replace(/USDT$/, '') + '/USDT.P';
         if (tp2Hit) {
           s.status = 'ALL_DONE';
+          milestoneChanged = true;
           tgSendAll('🏆 ALL TARGETS DONE (PROFIT TRADE)\n\n' + symDisp + ' HIT TP 2\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n🏆 All Targets Done!', s.replyIds);
         } else if (slHit) {
-          if (s.tp1Hit) {
+          milestoneChanged = true;
+          if (s.tp1Hit || s.beMoved) {
             s.status = 'CLOSED_BE';
-            tgSendAll('ℹ️ PROFIT TRADE CLOSED AT BREAKEVEN\n\n' + symDisp + ' hit TP1 earlier; returned to BE (' + fmt(price) + '). Coin unlocked.', s.replyIds);
+            tgSendAll(
+              s.tp1Hit
+                ? 'ℹ️ PROFIT TRADE CLOSED AT BREAKEVEN\n\n' + symDisp + ' hit TP1 earlier; returned to BE (' + fmt(price) + '). Coin unlocked.'
+                : '🛡️ BREAKEVEN SL HIT (RISK-FREE 0%)\n\n' + symDisp + ' returned to Entry Breakeven SL (' + fmt(price) + '). No loss! Coin unlocked.',
+              s.replyIds
+            );
           } else {
             s.status = 'LOSS';
             tgSendAll('🛑 SL HIT (LOSS)\n\n' + symDisp + ' HIT SL\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nLOSS: ' + move.toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): ' + s.roi.toFixed(1) + '% ROI', s.replyIds);
           }
         } else if (tp1Hit && !s.tp1Hit) {
           s.tp1Hit = true;
+          s.beMoved = true;
           s.status = 'PROFIT_TP1';
           s.stopLoss = s.entry;
+          milestoneChanged = true;
           tgSendAll('🎯 TP HIT — PROFIT TRADE\n\n' + symDisp + ' HIT TP 1\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n✅ Profit Trade locked! SL moved to Breakeven. TP 2 still running.', s.replyIds);
+        } else if (!s.beMoved && !s.tp1Hit && s.roi >= 15) {
+          s.beMoved = true;
+          s.stopLoss = s.entry;
+          milestoneChanged = true;
+          tgSendAll('🛡️ MOVE STOP LOSS TO BREAKEVEN (15%–20% PROFIT RULE)\n\n' + symDisp + ' (' + s.direction + ' · x' + (s.leverage || 10) + ')\nENTRY PRICE: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED ROI: +' + Math.abs(s.roi).toFixed(1) + '%\n\n✅ ACTION: Move Stop Loss to Entry Price (' + fmt(s.entry) + ') — Trade is now Risk-Free!', s.replyIds);
         }
       });
-      if (changed) saveEntrySignals(list);
+      if (changed) saveEntrySignals(list, milestoneChanged);
       renderEntrySignals();
       renderPreWatches(pMap);
       if ($('entriesUpdated')) $('entriesUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString();
@@ -651,12 +701,12 @@
         entries.push({
           id: r.symbol + '-' + Date.now(), symbol: r.symbol, direction: r.direction,
           leverage: lev, entry: r.entry, livePrice: r.price || r.entry,
-          stopLoss: r.stopLoss, takeProfits: r.takeProfits, tp1Hit: false,
+          stopLoss: r.stopLoss, takeProfits: r.takeProfits, tp1Hit: false, beMoved: false,
           status: 'RUNNING', roi: 0, tradeType: r.tradeType || 'SCALP',
           replyIds: Object.keys(msgIds).length ? msgIds : replyMap,
-          openedAt: new Date().toISOString()
+          openedAt: new Date().toISOString(), updatedAtMs: Date.now()
         });
-        saveEntrySignals(entries);
+        saveEntrySignals(entries, true);
         renderEntrySignals();
       });
     });
@@ -760,6 +810,7 @@
     j.push({ symbol: r.symbol, status: r.status, direction: r.direction, score: r.score,
              grade: r.grade, entry: r.entry, stopLoss: r.stopLoss, takeProfits: r.takeProfits, time: r.time });
     localStorage.setItem('ictJournal', JSON.stringify(j.slice(-200)));
+    saveJournalCloud(j);
     renderJournal();
     sendLiveTelegram(r);
     if (window.Notification && Notification.permission === 'granted') {
@@ -853,11 +904,14 @@
       fetch(FAPI + '/fapi/v1/ticker/24hr').then(function (r) { return r.json(); })
     ]).then(function (data) {
       var bubblesRaw = data[0], valid = {}, tickerMap = {};
+      var perpList = [];
       data[1].symbols.forEach(function (x) {
         if (x.contractType === 'PERPETUAL' && x.quoteAsset === 'USDT' && x.status === 'TRADING') {
           valid[x.symbol] = true;
+          perpList.push(x.symbol);
         }
       });
+      if (perpList.length) updateCoinDatalist(perpList);
       data[2].forEach(function (t) { tickerMap[t.symbol] = t; });
       var picked = [];
       var rows = Array.isArray(bubblesRaw) ? bubblesRaw : (bubblesRaw && bubblesRaw.value) || [];
@@ -898,18 +952,10 @@
       }).join('');
       document.querySelectorAll('#bubbleChips [data-pick]').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          var sel = $('symbol');
-          if (!sel.querySelector('option[value="' + btn.dataset.pick + '"]')) {
-            var o = document.createElement('option');
-            o.value = btn.dataset.pick;
-            o.textContent = btn.dataset.pick.replace(/USDT$/, '') + '/USDT.P';
-            sel.appendChild(o);
-          }
-          sel.value = btn.dataset.pick;
-          scan(true);
-          if (chartMode === 'tv') renderTvFullChart(sel.value, $('interval').value);
+          selectDashboardSymbol(btn.dataset.pick);
         });
       });
+      applyScanFilter();
       logs.push('2) Picked ' + picked.length + ' active coins from ' + picked[0].src + ': ' +
         picked.map(function (x) { return x.sym.replace(/USDT$/, ''); }).join(', '));
       logs.push('3) Running ICT Manipulation Engine (' + interval + ' / ' + (HTF_MAP[interval] || '15m') + ' HTF)…');
@@ -945,19 +991,11 @@
       }).join('') || '<tr><td colspan="6" class="muted">No Grade C / B / A / A+ signals right now (hiding &lt; 50).</td></tr>';
       document.querySelectorAll('#watchlist tr.row').forEach(function (row) {
         row.addEventListener('click', function () {
-          var sel = $('symbol');
-          if (!sel.querySelector('option[value="' + row.dataset.symbol + '"]')) {
-            var o = document.createElement('option');
-            o.value = row.dataset.symbol;
-            o.textContent = row.dataset.symbol.replace(/USDT$/, '') + '/USDT.P';
-            sel.appendChild(o);
-          }
-          sel.value = row.dataset.symbol;
-          scan(true);
-          if (chartMode === 'tv') renderTvFullChart(sel.value, $('interval').value);
+          selectDashboardSymbol(row.dataset.symbol);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         });
       });
+      applyScanFilter();
       results.forEach(function (r) {
         if (!r) return;
         checkPreWatches(r.symbol, r.price);
@@ -1565,6 +1603,11 @@
         var bytes = d.exists ? JSON.stringify(d.data()).length + 128 : 0;
         return { collection: 'learningStats', docs: d.exists ? 1 : 0, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
       }).catch(function () { return { collection: 'learningStats', docs: 0, bytes: 0, kb: 0 }; }),
+      db.collection('liveSync').get().then(function (qs) {
+        var bytes = 0;
+        qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
+        return { collection: 'liveSync', docs: qs.size, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'liveSync', docs: 0, bytes: 0, kb: 0 }; }),
       Promise.all([
         db.collection('settings').doc('telegram').get().catch(function () { return null; }),
         db.collection('settings').doc('telegramSecret').get().catch(function () { return null; }),
@@ -1679,6 +1722,94 @@
     }).catch(function () {});
   }
 
+  var allUsdtPerps = [];
+  function updateCoinDatalist(list) {
+    allUsdtPerps = list.slice().sort();
+    var dl = $('coinSearchList');
+    if (!dl) return;
+    dl.innerHTML = allUsdtPerps.map(function (s) {
+      return '<option value="' + esc(s.replace(/USDT$/, '') + '/USDT.P') + '"></option>';
+    }).join('');
+  }
+  function selectDashboardSymbol(sym) {
+    if (!sym) return;
+    var sel = $('symbol');
+    if (!sel.querySelector('option[value="' + sym + '"]')) {
+      var o = document.createElement('option');
+      o.value = sym;
+      o.textContent = sym.replace(/USDT$/, '') + '/USDT.P';
+      sel.appendChild(o);
+    }
+    sel.value = sym;
+    scan(true);
+    if (chartMode === 'tv') renderTvFullChart(sel.value, $('interval').value);
+  }
+  function applyScanFilter() {
+    var q = ($('scanFilter') ? $('scanFilter').value : '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    document.querySelectorAll('#bubbleChips [data-pick]').forEach(function (b) {
+      b.style.display = (!q || b.dataset.pick.indexOf(q) >= 0) ? '' : 'none';
+    });
+    document.querySelectorAll('#watchlist tr.row').forEach(function (row) {
+      row.style.display = (!q || row.dataset.symbol.indexOf(q) >= 0) ? '' : 'none';
+    });
+  }
+  function jumpToSearchedCoin() {
+    var raw = ($('coinSearch') ? $('coinSearch').value : '').trim().toUpperCase();
+    if (!raw) return;
+    var clean = raw.replace(/\.P$/i, '').replace(/[^A-Z0-9]/g, '');
+    var sym = null;
+    if (allUsdtPerps.length) {
+      var candidate = clean.endsWith('USDT') ? clean : clean + 'USDT';
+      sym = allUsdtPerps.indexOf(candidate) >= 0 ? candidate
+        : allUsdtPerps.indexOf('1000' + candidate) >= 0 ? ('1000' + candidate)
+        : allUsdtPerps.filter(function (s) { return s.indexOf(clean) >= 0; })[0];
+    } else {
+      sym = clean.endsWith('USDT') ? clean : clean + 'USDT';
+    }
+    if (!sym) {
+      $('updated').textContent = 'Coin not found in Binance USDT.P: ' + raw;
+      return;
+    }
+    selectDashboardSymbol(sym);
+  }
+  function bindLiveSync() {
+    if (!db) return;
+    db.collection('liveSync').doc('entrySignals').onSnapshot(function (doc) {
+      if (!doc.exists || !Array.isArray(doc.data().items)) return;
+      var local = loadEntrySignals();
+      var byId = {};
+      local.forEach(function (x) { if (x && x.id) byId[x.id] = x; });
+      doc.data().items.forEach(function (c) {
+        if (c && c.id) byId[c.id] = pickFresherEntry(byId[c.id], c);
+      });
+      var merged = Object.keys(byId).map(function (k) { return byId[k]; })
+        .sort(function (a, b) { return new Date(b.openedAt || 0) - new Date(a.openedAt || 0); }).slice(0, 100);
+      try { localStorage.setItem('ictEntrySignals', JSON.stringify(merged)); } catch (e) {}
+      renderEntrySignals();
+    }, function () {});
+    db.collection('liveSync').doc('preWatches').onSnapshot(function (doc) {
+      if (!doc.exists || !Array.isArray(doc.data().items)) return;
+      savePreWatches(doc.data().items, true);
+      renderPreWatches();
+    }, function () {});
+    db.collection('liveSync').doc('journal').onSnapshot(function (doc) {
+      if (!doc.exists || !Array.isArray(doc.data().items)) return;
+      var local = journal();
+      var seen = {};
+      var merged = [];
+      local.concat(doc.data().items).forEach(function (item) {
+        if (!item) return;
+        var k = item.symbol + '|' + item.status + '|' + item.time;
+        if (seen[k]) return;
+        seen[k] = true;
+        merged.push(item);
+      });
+      merged.sort(function (a, b) { return new Date(a.time || 0) - new Date(b.time || 0); });
+      try { localStorage.setItem('ictJournal', JSON.stringify(merged.slice(-200))); } catch (e) {}
+      renderJournal();
+    }, function () {});
+  }
+
   function startApp() {
     if (started) return;
     started = true;
@@ -1693,7 +1824,18 @@
     measureStorageLive();
     if ($('storageRefresh')) $('storageRefresh').addEventListener('click', measureStorageLive);
     if ($('aiTrainBtn')) $('aiTrainBtn').addEventListener('click', runAiSelfTraining);
+    if ($('coinSearchGo')) $('coinSearchGo').addEventListener('click', jumpToSearchedCoin);
+    if ($('coinSearch')) {
+      $('coinSearch').addEventListener('keydown', function (e) { if (e.key === 'Enter') jumpToSearchedCoin(); });
+      $('coinSearch').addEventListener('change', jumpToSearchedCoin);
+    }
+    if ($('scanFilter')) $('scanFilter').addEventListener('input', applyScanFilter);
     if (db) {
+      bindLiveSync();
+      var existingLocal = loadEntrySignals();
+      if (existingLocal.length) saveEntrySignals(existingLocal, true);
+      var existingPre = loadPreWatches();
+      if (existingPre.length) savePreWatches(existingPre, false);
       db.collection('botState').doc('main').onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
       db.collection('news').orderBy('publishedAt', 'desc').limit(1).onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
       db.collection('learningStats').doc('latest').onSnapshot(function () { loadPanels(); }, function () {});

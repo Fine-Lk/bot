@@ -26,6 +26,9 @@ service cloud.firestore {
     match /settings/aiStatus {
       allow read, write: if isAuthed();
     }
+    match /liveSync/{id} {
+      allow read, write: if isAuthed();
+    }
     match /botState/{id} {
       allow read: if isAuthed();
       allow write: if false;

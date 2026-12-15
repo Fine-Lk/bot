@@ -48,6 +48,17 @@ assert.strictEqual(ev.type, 'LOSS_SL');
 assert(telegram.slHitMessage(t2, 51.1).includes('HIT SL'));
 assert(t2.leveragedPnlPercent < -60, 'leveraged loss % computed');
 
+// 15%-20% ROI Breakeven SL rule (before TP1)
+let tBe = tracker.openTrade({ ...result, symbol: 'NEARUSDT', direction: 'LONG', entry: 100,
+  entryZone: { low: 99.5, high: 100.5 }, stopLoss: 98, takeProfits: [104, 106], leverage: 20 }, now);
+ev = tracker.advance(tBe, 100.85, now); // +0.85% * x20 = +17% ROI -> moves SL to entry
+assert.strictEqual(ev.type, 'BE_MOVE', 'BE move triggers at 15%-20% leveraged ROI');
+assert.strictEqual(tBe.stopLoss, 100, 'SL moved to entry price');
+assert(telegram.beMoveMessage(tBe, 100.85).includes('Move Stop Loss to Entry Price'));
+ev = tracker.advance(tBe, 99.9, now); // returns to BE SL -> closed cleanly as BE, not LOSS_SL
+assert.strictEqual(ev.type, 'WIN_TP1_BE');
+assert(!tracker.hasOpenTrade([tBe], 'NEARUSDT'), 'coin unlocked after BE close');
+
 // Pending limit setup fills inside zone, expires outside
 let t3 = tracker.openTrade({ ...result, status: 'SETUP_FORMING' }, now);
 assert.strictEqual(t3.status, 'PENDING');

@@ -202,6 +202,19 @@ async function runOnce(env, kv) {
   }
 
   state.trades = state.trades.slice(-300);
+  const storage = await store.measureStorage().catch(() => null);
+  if (storage) {
+    await store.saveStorage(storage).catch(() => {});
+    if (storage.remainingMB < 100) {
+      const lastAlert = state.lastStorageAlertAt ? new Date(state.lastStorageAlertAt).getTime() : 0;
+      if (now.getTime() - lastAlert >= 6 * 3600 * 1000) {
+        state.lastStorageAlertAt = now.toISOString();
+        await telegram.broadcast(destinations, 'update',
+          telegram.storageAlertMessage(storage), token);
+        say('LOW STORAGE ALERT sent to Telegram: ' + storage.remainingMB.toFixed(2) + ' MB remaining');
+      }
+    }
+  }
   await store.saveState(state);
   say('Cycle done. Open: ' +
     state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length +

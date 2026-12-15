@@ -798,6 +798,78 @@
     el.textContent = '⏱ Next chart: ' + cStr + ' · Next full scan: ' + wStr;
   }
 
+  function renderStorage(st, sourceLabel) {
+    if (!st) return;
+    var usedMB = Number(st.usedMB || 0);
+    var quotaMB = Number(st.quotaMB || 1024);
+    var remMB = Number(st.remainingMB != null ? st.remainingMB : Math.max(0, quotaMB - usedMB));
+    var pct = Math.min(100, Math.max(0.2, (usedMB / quotaMB) * 100));
+    $('stQuota').textContent = quotaMB.toLocaleString() + ' MB (1 GiB)';
+    $('stUsed').textContent = usedMB < 1
+      ? (st.usedBytes / 1024).toFixed(2) + ' KB (' + usedMB.toFixed(4) + ' MB)'
+      : usedMB.toFixed(2) + ' MB';
+    $('stRemaining').textContent = remMB.toFixed(2) + ' MB';
+    $('stRemaining').style.color = remMB < 100 ? 'var(--red)' : 'var(--green)';
+    $('stAlert').textContent = remMB < 100 ? '⚠️ LOW (< 100 MB) — Telegram Alert Active' : '✅ Healthy (≥ 100 MB free)';
+    $('stAlert').style.color = remMB < 100 ? 'var(--red)' : 'var(--green)';
+    $('stBar').style.width = pct.toFixed(2) + '%';
+    $('stBar').style.background = remMB < 100 ? 'var(--red)' : 'linear-gradient(90deg,var(--green),var(--accent2))';
+    $('stMeta').textContent = 'Source: ' + sourceLabel + ' · Total docs: ' + (st.totalDocs || 0) +
+      ' · Updated: ' + new Date(st.updatedAt || Date.now()).toLocaleTimeString();
+    $('stTable').innerHTML = (st.breakdown || []).map(function (b) {
+      var share = st.usedBytes > 0 ? ((b.bytes / st.usedBytes) * 100).toFixed(1) : '0.0';
+      return '<tr><td><b>' + esc(b.collection) + '</b></td><td>' + b.docs + '</td><td>' +
+        (b.kb >= 1024 ? (b.kb / 1024).toFixed(2) + ' MB' : b.kb.toFixed(2) + ' KB') +
+        '</td><td class="muted">' + share + '%</td></tr>';
+    }).join('') || '<tr><td colspan="4" class="muted">No documents yet.</td></tr>';
+  }
+
+  function measureStorageLive() {
+    if (!db) return;
+    var tasks = [
+      db.collection('signals').get().then(function (qs) {
+        var bytes = 0;
+        qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
+        return { collection: 'signals', docs: qs.size, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'signals', docs: 0, bytes: 0, kb: 0 }; }),
+      db.collection('news').get().then(function (qs) {
+        var bytes = 0;
+        qs.forEach(function (d) { bytes += JSON.stringify(d.data()).length + 128; });
+        return { collection: 'news', docs: qs.size, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'news', docs: 0, bytes: 0, kb: 0 }; }),
+      db.collection('botState').doc('main').get().then(function (d) {
+        var bytes = d.exists ? JSON.stringify(d.data()).length + 128 : 0;
+        return { collection: 'botState', docs: d.exists ? 1 : 0, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'botState', docs: 0, bytes: 0, kb: 0 }; }),
+      db.collection('learningStats').doc('latest').get().then(function (d) {
+        var bytes = d.exists ? JSON.stringify(d.data()).length + 128 : 0;
+        return { collection: 'learningStats', docs: d.exists ? 1 : 0, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      }).catch(function () { return { collection: 'learningStats', docs: 0, bytes: 0, kb: 0 }; }),
+      Promise.all([
+        db.collection('settings').doc('telegram').get().catch(function () { return null; }),
+        db.collection('settings').doc('telegramSecret').get().catch(function () { return null; }),
+        db.collection('settings').doc('aiStatus').get().catch(function () { return null; }),
+        db.collection('settings').doc('ai').get().catch(function () { return null; })
+      ]).then(function (docs) {
+        var bytes = 0, cnt = 0;
+        docs.forEach(function (d) { if (d && d.exists) { cnt++; bytes += JSON.stringify(d.data()).length + 128; } });
+        return { collection: 'settings', docs: cnt, bytes: bytes, kb: +(bytes / 1024).toFixed(2) };
+      })
+    ];
+    Promise.all(tasks).then(function (breakdown) {
+      var totalBytes = breakdown.reduce(function (a, b) { return a + b.bytes; }, 0);
+      var totalDocs = breakdown.reduce(function (a, b) { return a + b.docs; }, 0);
+      var quotaMB = 1024;
+      var usedMB = +(totalBytes / (1024 * 1024)).toFixed(4);
+      var remainingMB = +Math.max(0, quotaMB - usedMB).toFixed(4);
+      renderStorage({
+        quotaMB: quotaMB, usedBytes: totalBytes, usedMB: usedMB,
+        remainingMB: remainingMB, totalDocs: totalDocs, breakdown: breakdown,
+        updatedAt: new Date().toISOString()
+      }, 'Live Browser Measurement');
+    });
+  }
+
   function startApp() {
     if (started) return;
     started = true;
@@ -809,10 +881,16 @@
     loadGroups();
     loadAiSettings();
     loadTelegramSecret();
+    measureStorageLive();
+    if ($('storageRefresh')) $('storageRefresh').addEventListener('click', measureStorageLive);
     if (db) {
-      db.collection('botState').doc('main').onSnapshot(function () { loadPanels(); }, function () {});
-      db.collection('news').orderBy('publishedAt', 'desc').limit(1).onSnapshot(function () { loadPanels(); }, function () {});
+      db.collection('botState').doc('main').onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
+      db.collection('news').orderBy('publishedAt', 'desc').limit(1).onSnapshot(function () { loadPanels(); measureStorageLive(); }, function () {});
       db.collection('learningStats').doc('latest').onSnapshot(function () { loadPanels(); }, function () {});
+      db.collection('signals').orderBy('createdAt', 'desc').limit(1).onSnapshot(function () { measureStorageLive(); }, function () {});
+      db.collection('storageStats').doc('latest').onSnapshot(function (doc) {
+        if (doc.exists) renderStorage(doc.data(), 'Cloud Runner + Real-Time Sync');
+      }, function () {});
     }
     scan();
     scanWatchlist();

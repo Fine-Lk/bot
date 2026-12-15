@@ -114,6 +114,7 @@
     <button data-tab="dashboard" class="active">Dashboard</button>
     <button data-tab="uml">Architecture (UML)</button>
     <button data-tab="plan">Plan &amp; Structure</button>
+    <button data-tab="storage">Storage</button>
     <button data-tab="settings">Settings</button>
   </nav>
 
@@ -322,6 +323,33 @@
         <div class="phase"><h3>Phase 2 — Real ICT markets</h3><p class="muted">XAUUSD / EURUSD / GBPUSD / NAS100 data adapter (free API key), previous day/week pools, news filter. Engine unchanged.</p></div>
         <div class="phase"><h3>Phase 3 — Proof</h3><p class="muted">Backtest replay (win rate, RR, drawdown per model &amp; kill zone), paper-trading outcomes, weekly summary.</p></div>
         <div class="phase"><h3>Phase 4 — Personal</h3><p class="muted">Firebase Auth, per-user watchlist + risk %, position-size calculator, Sinhala explanations toggle.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ STORAGE ============ -->
+  <section class="tabpage" id="tab-storage">
+    <div class="grid">
+      <div class="card wide">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+          <h2 style="margin:0">Firebase Spark Free Storage (Real-Time)</h2>
+          <button class="btn" id="storageRefresh" type="button">Recalculate Now</button>
+        </div>
+        <div class="plan" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
+          <div><small>Total Free Quota</small><b id="stQuota">1,024 MB (1 GiB)</b></div>
+          <div><small>Used Storage</small><b id="stUsed">—</b></div>
+          <div><small>Remaining Free</small><b id="stRemaining">—</b></div>
+          <div><small>Alert Status (&lt; 100 MB)</small><b id="stAlert">Checking…</b></div>
+        </div>
+        <div class="scorebar" style="margin:16px 0 8px"><div class="scorefill" id="stBar" style="width:0%"></div></div>
+        <p class="muted" id="stMeta">Measuring Firestore collections in real time…</p>
+      </div>
+      <div class="card wide">
+        <h2>Collection Breakdown</h2>
+        <table>
+          <thead><tr><th>Collection</th><th>Documents</th><th>Used Size</th><th>Share</th></tr></thead>
+          <tbody id="stTable"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+        </table>
       </div>
     </div>
   </section>

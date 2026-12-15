@@ -109,6 +109,10 @@ class FirestoreRest {
   async addDoc(collection, obj) {
     await this.req('POST', '/' + collection, encodeDoc(obj));
   }
+  async listDocs(collection, pageSize = 300) {
+    const res = await this.req('GET', '/' + collection + '?pageSize=' + pageSize);
+    return (res && res.documents) ? res.documents : [];
+  }
 }
 
 module.exports = { FirestoreRest, encodeValue, decodeValue, encodeDoc, decodeDoc };

@@ -38,6 +38,10 @@ service cloud.firestore {
       allow read: if isAuthed();
       allow write: if false;
     }
+    match /storageStats/{id} {
+      allow read: if isAuthed();
+      allow write: if false;
+    }
     match /{document=**} {
       allow read, write: if false;
     }

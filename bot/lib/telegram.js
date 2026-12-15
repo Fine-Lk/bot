@@ -119,4 +119,16 @@ async function broadcast(destinations, kind, text, token) {
   return sent;
 }
 
-module.exports = { entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage, sendTo, broadcast, fmt, pct };
+function storageAlertMessage(st) {
+  return [
+    '⚠️ STORAGE LOW ALERT — Firebase Free Plan',
+    '',
+    'TOTAL QUOTA: ' + st.quotaMB + ' MB (1 GiB)',
+    'USED: ' + st.usedMB.toFixed(2) + ' MB (' + st.totalDocs + ' docs)',
+    'REMAINING: ' + st.remainingMB.toFixed(2) + ' MB (BELOW 100 MB!)',
+    '',
+    'Clean up old signals/news in Firestore so the bot keeps saving.'
+  ].join('\n');
+}
+
+module.exports = { entryMessage, tpHitMessage, slHitMessage, updateMessage, newsMessage, storageAlertMessage, sendTo, broadcast, fmt, pct };

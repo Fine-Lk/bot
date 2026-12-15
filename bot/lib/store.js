@@ -65,6 +65,32 @@ function firestoreStore(env) {
     async saveLearning(s) {
       await db.setDoc('learningStats', 'latest',
         { ...s, updatedAt: new Date().toISOString() });
+    },
+    async measureStorage() {
+      const cols = ['signals', 'news', 'botState', 'settings', 'learningStats', 'storageStats'];
+      const breakdown = [];
+      let totalBytes = 0;
+      let totalDocs = 0;
+      for (const c of cols) {
+        const docs = await db.listDocs(c, 300).catch(() => []);
+        let colBytes = 0;
+        for (const d of docs) {
+          colBytes += Buffer.byteLength(JSON.stringify(d.fields || {}), 'utf8') + 128;
+        }
+        totalBytes += colBytes;
+        totalDocs += docs.length;
+        breakdown.push({ collection: c, docs: docs.length, bytes: colBytes, kb: +(colBytes / 1024).toFixed(2) });
+      }
+      const quotaMB = 1024;
+      const usedMB = +(totalBytes / (1024 * 1024)).toFixed(4);
+      const remainingMB = +Math.max(0, quotaMB - usedMB).toFixed(4);
+      return {
+        quotaMB, usedBytes: totalBytes, usedMB, remainingMB, totalDocs,
+        lowAlert: remainingMB < 100, breakdown, updatedAt: new Date().toISOString()
+      };
+    },
+    async saveStorage(st) {
+      await db.setDoc('storageStats', 'latest', st);
     }
   };
 }
@@ -103,7 +129,9 @@ function localStore(env) {
     },
     async saveSignal() {},
     async saveNews() {},
-    async saveLearning() {}
+    async saveLearning() {},
+    async measureStorage() { return null; },
+    async saveStorage() {}
   };
 }
 
@@ -130,7 +158,9 @@ function kvStore(env, kv) {
     async loadTelegramToken() { return kv.get('telegramToken'); },
     async saveSignal() {},
     async saveNews() {},
-    async saveLearning(s) { await kv.put('learningStats', JSON.stringify(s)); }
+    async saveLearning(s) { await kv.put('learningStats', JSON.stringify(s)); },
+    async measureStorage() { return null; },
+    async saveStorage() {}
   };
 }
 

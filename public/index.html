@@ -130,9 +130,13 @@
       <option value="DOGEUSDT">DOGE / USDT.P</option>
       </select>
       <select id="interval">
+        <option value="1m">Scalping (1m / 5m HTF)</option>
         <option value="5m" selected>Scalping (5m / 15m HTF)</option>
         <option value="15m">Day Trade (15m / 1h HTF)</option>
-        <option value="1h">Intraday / Swing (1h / 4h HTF)</option>
+        <option value="30m">Day Trade (30m / 4h HTF)</option>
+        <option value="1h">Intraday (1h / 4h HTF)</option>
+        <option value="4h">Swing (4h / 1D HTF)</option>
+        <option value="1d">Daily (1D / 1W HTF)</option>
       </select>
       <button class="btn primary" id="scanBtn">Scan now</button>
       <button class="btn" id="notifyBtn">Enable alerts</button>
@@ -161,12 +165,29 @@
           <div><small>Take profit 2 (liquidity)</small><b id="tp2" style="color:var(--green)">—</b></div>
         </div>
         <p class="muted" id="invalidation" style="margin-top:12px"></p>
-        <p class="muted" style="margin-top:8px">Risk rule: max 0.5–1% per trade · max 2 signals taken per day · after 2 losses, stop for the day.</p>
+        <p class="muted" id="biasSummary" style="margin-top:4px"></p>
+        <p class="muted" style="margin-top:8px">Risk rule: max 0.5–1% per trade · max 6 signals/day · max 6 running · after 2 losses, stop for the day.</p>
       </div>
 
       <div class="card wide">
-        <h2>Chart — liquidity, entry zone, stop &amp; targets</h2>
-        <canvas id="chart"></canvas>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <h2 style="margin:0">Live Chart — TradingView Engine + ICT Levels</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <button class="btn tf-btn" data-tf="1m" style="padding:5px 10px;font-size:12px">1m</button>
+            <button class="btn tf-btn primary" data-tf="5m" style="padding:5px 10px;font-size:12px">5m</button>
+            <button class="btn tf-btn" data-tf="15m" style="padding:5px 10px;font-size:12px">15m</button>
+            <button class="btn tf-btn" data-tf="30m" style="padding:5px 10px;font-size:12px">30m</button>
+            <button class="btn tf-btn" data-tf="1h" style="padding:5px 10px;font-size:12px">1h</button>
+            <button class="btn tf-btn" data-tf="4h" style="padding:5px 10px;font-size:12px">4h</button>
+            <button class="btn tf-btn" data-tf="1d" style="padding:5px 10px;font-size:12px">1D</button>
+            <span id="candleCloseCd" class="pill SETUP_FORMING" style="font-size:11px">Close: --:--</span>
+            <button class="btn primary" id="chartModeLite" style="padding:5px 10px;font-size:12px" type="button">ICT Live</button>
+            <button class="btn" id="chartModeTv" style="padding:5px 10px;font-size:12px" type="button">TradingView Full</button>
+          </div>
+        </div>
+        <div id="tvLiteChart" style="width:100%;height:460px;background:#0a0f1f;border-radius:12px;overflow:hidden"></div>
+        <canvas id="chart" style="display:none;height:460px"></canvas>
+        <div id="tvFullChart" style="display:none;width:100%;height:460px;border-radius:12px;overflow:hidden"></div>
         <div class="legend">
           <span><i style="background:#38bdf8"></i>Entry zone (FVG / OB)</span>
           <span><i style="background:#ef4444"></i>Stop loss</span>
@@ -451,6 +472,8 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+<script src="https://s3.tradingview.com/tv.js"></script>
 <script src="js/firebase-config.js"></script>
 <script src="js/ict-engine.js"></script>
 <script src="js/app.js"></script>

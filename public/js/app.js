@@ -78,24 +78,42 @@
   }
 
   function connectLiveCandle(symbol, interval) {
-    var key = symbol.toLowerCase() + '@kline_' + interval;
+    var sLow = symbol.toLowerCase();
+    var key = sLow + '@kline_' + interval + '/' + sLow + '@aggTrade';
     if (liveWs && liveWsKey === key && liveWs.readyState <= 1) return;
     if (liveWs) { try { liveWs.close(); } catch (e) {} }
     liveWsKey = key;
     try {
-      liveWs = new WebSocket('wss://fstream.binance.com/ws/' + key);
+      liveWs = new WebSocket('wss://fstream.binance.com/stream?streams=' + key);
+      liveWs.onopen = function () {
+        $('updated').textContent = '● LIVE · TradingView stream connected';
+        $('updated').style.color = 'var(--green)';
+      };
       liveWs.onmessage = function (ev) {
         if (!lastCandles || !lastCandles.length) return;
-        var msg = JSON.parse(ev.data);
-        var k = msg && msg.k;
-        if (!k) return;
-        var bar = { time: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
+        var pkt = JSON.parse(ev.data);
+        var d = pkt && pkt.data;
+        if (!d) return;
         var last = lastCandles[lastCandles.length - 1];
-        if (last && last.time === bar.time) lastCandles[lastCandles.length - 1] = bar;
-        else if (!last || bar.time > last.time) {
-          lastCandles.push(bar);
-          if (lastCandles.length > 220) lastCandles.shift();
+        if (d.e === 'kline' && d.k) {
+          var k = d.k;
+          var bar = { time: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
+          if (last && last.time === bar.time) lastCandles[lastCandles.length - 1] = bar;
+          else if (!last || bar.time > last.time) {
+            lastCandles.push(bar);
+            if (lastCandles.length > 220) lastCandles.shift();
+          }
+        } else if (d.e === 'aggTrade' && d.p && last) {
+          var p = +d.p;
+          last.close = p;
+          if (p > last.high) last.high = p;
+          if (p < last.low) last.low = p;
+        } else {
+          return;
         }
+        var cur = lastCandles[lastCandles.length - 1];
+        $('updated').textContent = '● LIVE ' + symbol.replace(/USDT$/, '') + '/USDT.P · ' + fmt(cur.close);
+        $('updated').style.color = cur.close >= cur.open ? 'var(--green)' : 'var(--red)';
         drawChart();
         var nowMs = Date.now();
         if (nowMs - lastLiveAnalyzeAt >= 2000) {
@@ -109,6 +127,9 @@
           render(res);
           recordSignal(res);
         }
+      };
+      liveWs.onclose = function () {
+        if (liveWsKey === key) setTimeout(function () { connectLiveCandle(symbol, interval); }, 3000);
       };
     } catch (e) {}
   }
@@ -184,6 +205,23 @@
       var height = Math.max(1, Math.abs(y(c.open) - y(c.close)));
       ctx.fillRect(x - bw / 2, top, bw, height);
     });
+    var liveBar = candles[candles.length - 1];
+    if (liveBar) {
+      var ly = y(liveBar.close);
+      var lCol = liveBar.close >= liveBar.open ? '#22c55e' : '#ef4444';
+      ctx.strokeStyle = lCol;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(W, ly); ctx.stroke();
+      ctx.setLineDash([]);
+      var tag = fmt(liveBar.close);
+      var tw = ctx.measureText(tag).width + 12;
+      ctx.fillStyle = lCol;
+      ctx.fillRect(W - tw - 4, ly - 9, tw, 18);
+      ctx.fillStyle = '#070a14';
+      ctx.font = 'bold 11px system-ui';
+      ctx.fillText(tag, W - tw + 2, ly + 4);
+    }
   }
   window.addEventListener('resize', drawChart);
 
@@ -278,10 +316,26 @@
     $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
   }
 
-  function scan() {
+  function scan(force) {
     nextChartAt = Date.now() + 60000;
     var symbol = $('symbol').value, interval = $('interval').value;
-    $('updated').textContent = 'Scanning…';
+    var expectedKey = symbol.toLowerCase() + '@kline_' + interval + '/' + symbol.toLowerCase() + '@aggTrade';
+    if (!force && liveWs && liveWsKey === expectedKey && liveWs.readyState === 1 && lastCandles && lastCandles.length) {
+      // WebSocket is streaming live: only refresh HTF/Daily/Corr context silently without resetting candles.
+      var htf = HTF_MAP[interval] || '15m';
+      Promise.all([
+        fetchKlines(symbol, htf, 200),
+        fetchKlines(symbol, '1d', 30).catch(function () { return null; }),
+        fetchKlines(CORRELATED[symbol] || 'BTCUSDT', interval, 200).catch(function () { return null; })
+      ]).then(function (d) {
+        lastHtfCandles = d[0];
+        lastDailyCandles = d[1];
+        lastCorrCandles = symbol === 'BTCUSDT' ? null : d[2];
+      }).catch(function () {});
+      return;
+    }
+    $('updated').textContent = 'Connecting live stream…';
+    $('updated').style.color = 'var(--muted)';
     analyzeSymbol(symbol, interval, true).then(function (out) {
       lastCandles = out.candles; lastResult = out.result;
       render(out.result);
@@ -987,9 +1041,9 @@
     if (auth) auth.signOut();
   });
 
-  $('scanBtn').addEventListener('click', function () { scan(); scanWatchlist(); });
-  $('symbol').addEventListener('change', scan);
-  $('interval').addEventListener('change', function () { scan(); scanWatchlist(); });
+  $('scanBtn').addEventListener('click', function () { scan(true); scanWatchlist(); });
+  $('symbol').addEventListener('change', function () { scan(true); });
+  $('interval').addEventListener('change', function () { scan(true); scanWatchlist(); });
   $('notifyBtn').addEventListener('click', function () {
     if (window.Notification) Notification.requestPermission();
   });

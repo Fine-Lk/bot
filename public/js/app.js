@@ -9,6 +9,7 @@
   var CORRELATED = { BTCUSDT: 'ETHUSDT' };
   var db = null, auth = null, lastCandles = null, lastResult = null, started = false;
   var qrSessionCode = null, lastTgTokenMem = '';
+  var nextChartAt = 0, nextWatchAt = 0;
 
   try {
     if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey &&
@@ -217,6 +218,7 @@
   }
 
   function scan() {
+    nextChartAt = Date.now() + 60000;
     var symbol = $('symbol').value, interval = $('interval').value;
     $('updated').textContent = 'Scanning…';
     analyzeSymbol(symbol, interval).then(function (out) {
@@ -237,6 +239,7 @@
   }
 
   function scanWatchlist() {
+    nextWatchAt = Date.now() + 300000;
     var interval = $('interval').value;
     var modeLabel = MODE_MAP[interval] || 'SCALP';
     var logs = ['[' + new Date().toLocaleTimeString() + '] 1) Fetching CryptoBubbles live coins + Binance USDT.P perpetuals (' + modeLabel + ')…'];
@@ -781,19 +784,39 @@
     $('kzClock').className = 'clock' + (kz.inKillZone ? ' live' : '');
   }
 
+  function fmtCd(ms) {
+    var s = Math.max(0, Math.ceil(ms / 1000));
+    var m = Math.floor(s / 60), r = s % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function tickCountdown() {
+    var el = $('scanCountdown');
+    if (!el) return;
+    var now = Date.now();
+    var cStr = nextChartAt ? fmtCd(nextChartAt - now) : '--:--';
+    var wStr = nextWatchAt ? fmtCd(nextWatchAt - now) : '--:--';
+    el.textContent = '⏱ Next chart: ' + cStr + ' · Next full scan: ' + wStr;
+  }
+
   function startApp() {
     if (started) return;
     started = true;
     tickClocks();
     setInterval(tickClocks, 20000);
+    setInterval(tickCountdown, 1000);
     renderJournal();
     loadPanels();
     loadGroups();
     loadAiSettings();
     loadTelegramSecret();
-    setInterval(loadPanels, 120000);
+    if (db) {
+      db.collection('botState').doc('main').onSnapshot(function () { loadPanels(); }, function () {});
+      db.collection('news').orderBy('publishedAt', 'desc').limit(1).onSnapshot(function () { loadPanels(); }, function () {});
+      db.collection('learningStats').doc('latest').onSnapshot(function () { loadPanels(); }, function () {});
+    }
     scan();
     scanWatchlist();
+    tickCountdown();
     setInterval(scan, 60000);
     setInterval(scanWatchlist, 300000);
   }

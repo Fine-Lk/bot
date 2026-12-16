@@ -198,13 +198,14 @@
             <button class="btn tf-btn" data-tf="4h" style="padding:5px 10px;font-size:12px">4h</button>
             <button class="btn tf-btn" data-tf="1d" style="padding:5px 10px;font-size:12px">1D</button>
             <span id="candleCloseCd" class="pill SETUP_FORMING" style="font-size:11px">Close: --:--</span>
-            <button class="btn primary" id="chartModeLite" style="padding:5px 10px;font-size:12px" type="button">ICT Live</button>
-            <button class="btn" id="chartModeTv" style="padding:5px 10px;font-size:12px" type="button">TradingView Full</button>
+            <button class="btn" id="chartModeLite" style="padding:5px 10px;font-size:12px" type="button">ICT Live (Lines)</button>
+            <button class="btn primary" id="chartModeTv" style="padding:5px 10px;font-size:12px" type="button">TradingView Full</button>
           </div>
         </div>
-        <div id="tvLiteChart" style="width:100%;height:460px;background:#0a0f1f;border-radius:12px;overflow:hidden"></div>
+        <div id="chartTradeLevelsBar" style="display:none;margin-bottom:8px;padding:8px 12px;border-radius:10px;background:#0a0f1f;border:1px solid #24304f;font-size:12px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between"></div>
+        <div id="tvLiteChart" style="display:none;width:100%;height:460px;background:#0a0f1f;border-radius:12px;overflow:hidden"></div>
         <canvas id="chart" style="display:none;height:460px"></canvas>
-        <div id="tvFullChart" style="display:none;width:100%;height:460px;border-radius:12px;overflow:hidden"></div>
+        <div id="tvFullChart" style="display:block;width:100%;height:460px;border-radius:12px;overflow:hidden"></div>
         <div class="legend">
           <span><i style="background:#38bdf8"></i>Entry zone (FVG / OB)</span>
           <span><i style="background:#ef4444"></i>Stop loss</span>
@@ -486,7 +487,6 @@
           <input id="tgChatId" placeholder="Chat ID (@channel or -1001234567890)" style="background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 14px">
           <label class="muted"><input type="checkbox" id="tgSignals" checked> Entry signals</label>
           <label class="muted"><input type="checkbox" id="tgUpdates" checked> TP / SL updates</label>
-          <label class="muted"><input type="checkbox" id="tgNews" checked> High-impact news alerts</label>
           <button class="btn primary" id="tgAdd">Add Telegram group</button>
           <span class="muted" id="tgStatus"></span>
         </div>

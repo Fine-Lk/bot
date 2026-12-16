@@ -13,7 +13,8 @@
   var liveWs = null, liveWsKey = '', lastLiveAnalyzeAt = 0, lastWsTickAt = 0, livePollTimer = null;
   var tvChart = null, tvCandleSeries = null, tvVolSeries = null, tvPriceLines = [];
   var SL_OFFSET_SEC = 19800;
-  var chartMode = 'lite', lastTvWidgetKey = '';
+  var chartMode = 'tv', lastTvWidgetKey = '';
+  var entryWs = null, lastEntryWsRender = 0;
   var qrSessionCode = null, lastTgTokenMem = '';
   var nextChartAt = 0, nextWatchAt = 0;
 
@@ -267,6 +268,10 @@
     });
     tvPriceLines = [];
     var r = lastResult;
+    var sym = (r && r.symbol) || ($('symbol') && $('symbol').value);
+    var activeTrade = (typeof mergedEntrySignals === 'function' ? mergedEntrySignals() : []).filter(function (s) {
+      return s && s.symbol === sym && (s.status === 'RUNNING' || s.status === 'PROFIT_TP1');
+    })[0];
     function addLine(price, color, title, style) {
       if (!price) return;
       tvPriceLines.push(tvCandleSeries.createPriceLine({
@@ -274,14 +279,19 @@
         lineStyle: style, axisLabelVisible: true, title: title
       }));
     }
-    if (r.pools) r.pools.slice(0, 4).forEach(function (pool) {
+    if (r && r.pools) r.pools.slice(0, 4).forEach(function (pool) {
       addLine(pool.price, '#f59e0b', pool.tag || pool.side, 2);
     });
-    if (r.manipulation) addLine(r.manipulation.extreme, '#a78bfa', 'Sweep', 2);
-    addLine(r.entry, '#38bdf8', 'Entry', 0);
-    addLine(r.stopLoss, '#ef4444', 'SL', 0);
-    addLine(r.takeProfits && r.takeProfits[0], '#22c55e', 'TP1', 0);
-    addLine(r.takeProfits && r.takeProfits[1], '#22c55e', 'TP2', 0);
+    if (r && r.manipulation) addLine(r.manipulation.extreme, '#a78bfa', 'Sweep', 2);
+    var src = activeTrade || r;
+    if (src) {
+      var prefix = activeTrade ? (activeTrade.direction === 'LONG' ? '▲ ' : '▼ ') : '';
+      var slTitle = activeTrade && (activeTrade.beMoved || activeTrade.tp1Hit) ? '🛡️ BE SL' : prefix + 'SL';
+      addLine(src.entry, '#38bdf8', prefix + 'Entry', 0);
+      addLine(src.stopLoss, '#ef4444', slTitle, 0);
+      addLine(src.takeProfits && src.takeProfits[0], '#22c55e', prefix + 'TP1', 0);
+      addLine(src.takeProfits && src.takeProfits[1], '#22c55e', prefix + 'TP2', 0);
+    }
   }
 
   function renderTvLiteChart() {
@@ -313,9 +323,9 @@
       });
       tvVolSeries = tvChart.addHistogramSeries({
         priceFormat: { type: 'volume' },
-        priceScaleId: ''
+        priceScaleId: 'vol'
       });
-      tvVolSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+      tvChart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     }
     var pSample = lastCandles[lastCandles.length - 1].close || 1;
     var prec = pSample >= 100 ? 2 : (pSample >= 1 ? 4 : 5);
@@ -333,6 +343,7 @@
       };
     }));
     syncTvPriceLines();
+    tvChart.timeScale().fitContent();
   }
 
   function updateTvLiteBar(bar) {
@@ -725,7 +736,9 @@
     renderPreWatches();
     if (!$('entrySignalsBody')) return;
     var q = esFilterQuery();
-    var filtered = all.filter(function (s) { return matchesEsFilter(s, q); });
+    var filtered = all.filter(function (s) {
+      return (s.status === 'RUNNING' || s.status === 'PROFIT_TP1') && matchesEsFilter(s, q);
+    });
     $('entrySignalsBody').innerHTML = filtered.length ? filtered.map(function (s) {
       var lev = s.leverage || 10;
       var slMove = s.entry ? Math.abs(s.entry - s.stopLoss) / s.entry * 100 : 0;
@@ -733,7 +746,9 @@
       var tp2 = s.takeProfits && s.takeProfits[1];
       var tp1Move = s.entry && tp1 ? Math.abs(tp1 - s.entry) / s.entry * 100 : 0;
       var tp2Move = s.entry && tp2 ? Math.abs(tp2 - s.entry) / s.entry * 100 : 0;
-      var roi = Number(s.roi || 0);
+      var roi = (s.status === 'RUNNING' || s.status === 'PROFIT_TP1') && s.livePrice && s.entry
+        ? calcLiveRoi(s, s.livePrice)
+        : Number(s.roi || 0);
       var roiStr = (roi >= 0 ? '+' : '') + roi.toFixed(2) + '%';
       var roiCol = roi >= 0 ? 'var(--green)' : 'var(--red)';
       var badge = s.status === 'ALL_DONE' ? '<span class="pill SIGNAL">🏆 ALL TARGETS DONE</span>'
@@ -747,8 +762,175 @@
         '<td style="color:var(--red)">' + fmt(s.stopLoss) + '<br><span class="muted" style="font-size:11px">-' + slMove.toFixed(2) + '% (-' + (slMove * lev).toFixed(1) + '%)</span></td>' +
         '<td style="color:var(--green)">' + fmt(tp1) + ' (+' + (tp1Move * lev).toFixed(0) + '%)<br>' + fmt(tp2) + ' (+' + (tp2Move * lev).toFixed(0) + '%)</td>' +
         '<td style="font-weight:800;color:' + roiCol + '">' + roiStr + '</td>' +
-        '<td>' + badge + '</td></tr>';
-    }).join('') : '<tr><td colspan="7" class="muted">No sent entry signals yet — live signals will appear here automatically.</td></tr>';
+        '<td>' + badge + ' <button class="btn-del" data-del-es="' + esc(s.id) + '" style="margin-left:6px;padding:2px 8px;font-size:11px" type="button">🗑 Remove</button></td></tr>';
+    }).join('') : '<tr><td colspan="7" class="muted">No active entry signals right now.</td></tr>';
+    document.querySelectorAll('[data-del-es]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        deleteEntrySignal(btn.dataset.delEs);
+      });
+    });
+    if (typeof syncTvPriceLines === 'function') syncTvPriceLines();
+    if (typeof renderChartTradeBar === 'function') renderChartTradeBar();
+  }
+
+  function renderChartTradeBar() {
+    var bar = $('chartTradeLevelsBar');
+    if (!bar) return;
+    var sym = ($('symbol') && $('symbol').value) || (lastResult && lastResult.symbol);
+    var activeTrade = (typeof mergedEntrySignals === 'function' ? mergedEntrySignals() : []).filter(function (s) {
+      return s && s.symbol === sym && (s.status === 'RUNNING' || s.status === 'PROFIT_TP1');
+    })[0];
+    var src = activeTrade || (lastResult && lastResult.symbol === sym && (lastResult.status === 'SIGNAL' || lastResult.status === 'SETUP_FORMING') ? lastResult : null);
+    if (!src) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    var lev = src.leverage || 10;
+    var lp = src.livePrice || src.price || src.entry;
+    var roi = activeTrade ? calcLiveRoi(activeTrade, lp) : 0;
+    var roiCol = roi >= 0 ? 'var(--green)' : 'var(--red)';
+    var tp1 = src.takeProfits && src.takeProfits[0];
+    var tp2 = src.takeProfits && src.takeProfits[1];
+    var slLabel = activeTrade && (activeTrade.beMoved || activeTrade.tp1Hit) ? '🛡️ BE SL' : 'SL';
+    var tag = activeTrade ? (activeTrade.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT') + ' x' + lev : '⏳ ' + (src.direction || '') + ' x' + lev;
+    bar.style.display = 'flex';
+    bar.innerHTML =
+      '<span><b>' + esc(sym.replace(/USDT$/, '') + '/USDT.P') + '</b> · ' + tag + '</span>' +
+      '<span>Entry: <b style="color:#38bdf8">' + fmt(src.entry) + '</b></span>' +
+      '<span>Live: <b>' + fmt(lp) + '</b></span>' +
+      '<span>' + slLabel + ': <b style="color:var(--red)">' + fmt(src.stopLoss) + '</b></span>' +
+      '<span>TP1: <b style="color:var(--green)">' + fmt(tp1) + '</b></span>' +
+      '<span>TP2: <b style="color:var(--green)">' + fmt(tp2) + '</b></span>' +
+      (activeTrade ? '<span>ROI: <b style="color:' + roiCol + '">' + (roi >= 0 ? '+' : '') + roi.toFixed(2) + '%</b></span>' : '');
+  }
+
+  function deleteEntrySignal(id) {
+    if (!id) return;
+    var all = mergedEntrySignals();
+    var target = all.filter(function (x) { return x.id === id; })[0];
+    if (target) {
+      var symDisp = target.symbol.replace(/USDT$/, '') + '/USDT.P';
+      tgSendAll('🗑️ SYSTEM REMOVED this Signal\n\n' + symDisp + ' (' + target.direction + ' · x' + (target.leverage || 10) + ')', target.replyIds);
+    }
+    fsEntrySignals = (fsEntrySignals || []).filter(function (x) { return x.id !== id; });
+    lastCloudTrades = (lastCloudTrades || []).filter(function (t) { return t.id !== id; });
+    if (db) {
+      db.collection('entrySignals').doc(id).delete().catch(function () {});
+      db.collection('botState').doc('main').get().then(function (doc) {
+        if (!doc.exists) return;
+        var d = doc.data() || {};
+        if (Array.isArray(d.trades)) {
+          var next = d.trades.filter(function (t) { return t && t.id !== id; });
+          if (next.length !== d.trades.length) {
+            return db.collection('botState').doc('main').set({ trades: next }, { merge: true });
+          }
+        }
+      }).catch(function () {});
+    }
+    renderEntrySignals();
+    updateSyncBadge();
+  }
+
+  function applyLivePriceMap(pMap) {
+    if (!pMap) return;
+    var watches = mergedPendingWatches();
+    watches.forEach(function (w) {
+      if (pMap[w.symbol]) { w.livePrice = pMap[w.symbol]; checkPreWatches(w.symbol, pMap[w.symbol]); }
+    });
+    var list = mergedEntrySignals();
+    var changed = false;
+    var milestoneChanged = false;
+    list.forEach(function (s) {
+      if (s.status !== 'RUNNING' && s.status !== 'PROFIT_TP1') return;
+      var price = pMap[s.symbol];
+      if (!price) return;
+      changed = true;
+      s.livePrice = price;
+      s.updatedAtMs = Date.now();
+      var long = s.direction === 'LONG';
+      var move = long ? (price - s.entry) / s.entry * 100 : (s.entry - price) / s.entry * 100;
+      s.roi = +(move * (s.leverage || 10)).toFixed(2);
+      var tp1 = s.takeProfits && s.takeProfits[0];
+      var tp2 = s.takeProfits && s.takeProfits[1];
+      var slHit = long ? price <= s.stopLoss : price >= s.stopLoss;
+      var tp2Hit = tp2 && (long ? price >= tp2 : price <= tp2);
+      var tp1Hit = tp1 && (long ? price >= tp1 : price <= tp1);
+      var symDisp = s.symbol.replace(/USDT$/, '') + '/USDT.P';
+      if (tp2Hit) {
+        s.status = 'ALL_DONE';
+        milestoneChanged = true;
+        tgSendAll('🏆 ALL TARGETS DONE (PROFIT TRADE)\n\n' + symDisp + ' HIT TP 2\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n🏆 All Targets Done!', s.replyIds);
+      } else if (slHit) {
+        milestoneChanged = true;
+        if (s.tp1Hit || s.beMoved) {
+          s.status = 'CLOSED_BE';
+          tgSendAll(
+            s.tp1Hit
+              ? 'ℹ️ PROFIT TRADE CLOSED AT BREAKEVEN\n\n' + symDisp + ' hit TP1 earlier; returned to BE (' + fmt(price) + '). Coin unlocked.'
+              : '🛡️ BREAKEVEN SL HIT (RISK-FREE 0%)\n\n' + symDisp + ' returned to Entry Breakeven SL (' + fmt(price) + '). No loss! Coin unlocked.',
+            s.replyIds
+          );
+        } else {
+          s.status = 'LOSS';
+          tgSendAll('🛑 SL HIT (LOSS)\n\n' + symDisp + ' HIT SL\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nLOSS: ' + move.toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): ' + s.roi.toFixed(1) + '% ROI', s.replyIds);
+        }
+      } else if (tp1Hit && !s.tp1Hit) {
+        s.tp1Hit = true;
+        s.beMoved = true;
+        s.status = 'PROFIT_TP1';
+        s.stopLoss = s.entry;
+        milestoneChanged = true;
+        tgSendAll('🎯 TP HIT — PROFIT TRADE\n\n' + symDisp + ' HIT TP 1\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n✅ Profit Trade locked! SL moved to Breakeven. TP 2 still running.', s.replyIds);
+      } else if (!s.beMoved && !s.tp1Hit && s.roi >= 15) {
+        s.beMoved = true;
+        s.stopLoss = s.entry;
+        milestoneChanged = true;
+        tgSendAll('🛡️ MOVE STOP LOSS TO BREAKEVEN (15%–20% PROFIT RULE)\n\n' + symDisp + ' (' + s.direction + ' · x' + (s.leverage || 10) + ')\nENTRY PRICE: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED ROI: +' + Math.abs(s.roi).toFixed(1) + '%\n\n✅ ACTION: Move Stop Loss to Entry Price (' + fmt(s.entry) + ') — Trade is now Risk-Free!', s.replyIds);
+      }
+    });
+    if (changed) saveEntrySignals(list, milestoneChanged);
+    renderEntrySignals();
+    renderPreWatches(pMap);
+    if ($('entriesUpdated')) {
+      var runnerBadge = cloudRunnerActive
+        ? ' · ☁️ Cloud 24/7 ON'
+        : ' · ⚠️ Cloud Runner OFF (browser-only)';
+      $('entriesUpdated').textContent = 'Live ' + new Date().toLocaleTimeString() + runnerBadge;
+    }
+  }
+
+  function connectEntryLiveStream() {
+    if (entryWs && (entryWs.readyState === 0 || entryWs.readyState === 1)) return;
+    try {
+      entryWs = new WebSocket('wss://fstream.binance.com/ws/!miniTicker@arr');
+      entryWs.onmessage = function (ev) {
+        try {
+          var arr = JSON.parse(ev.data);
+          if (!Array.isArray(arr) || !arr.length) return;
+          var activeSyms = {};
+          mergedEntrySignals().forEach(function (s) {
+            if (s && (s.status === 'RUNNING' || s.status === 'PROFIT_TP1')) activeSyms[s.symbol] = true;
+          });
+          mergedPendingWatches().forEach(function (w) { if (w && w.symbol) activeSyms[w.symbol] = true; });
+          var pMap = {};
+          var any = false;
+          for (var i = 0; i < arr.length; i++) {
+            var it = arr[i];
+            if (it && it.s && activeSyms[it.s] && it.c) {
+              pMap[it.s] = +it.c;
+              any = true;
+            }
+          }
+          if (any && Date.now() - lastEntryWsRender >= 800) {
+            lastEntryWsRender = Date.now();
+            applyLivePriceMap(pMap);
+          }
+        } catch (e) {}
+      };
+      entryWs.onclose = function () { setTimeout(connectEntryLiveStream, 5000); };
+      entryWs.onerror = function () { try { entryWs.close(); } catch (e) {} };
+    } catch (e) {}
   }
 
   var esPolling = false;
@@ -770,69 +952,7 @@
     })).then(function (pairs) {
       var pMap = {};
       pairs.forEach(function (x) { if (x[1] !== null) pMap[x[0]] = x[1]; });
-      watches.forEach(function (w) {
-        if (pMap[w.symbol]) { w.livePrice = pMap[w.symbol]; checkPreWatches(w.symbol, pMap[w.symbol]); }
-      });
-      var changed = false;
-      var milestoneChanged = false;
-      list.forEach(function (s) {
-        if (s.status !== 'RUNNING' && s.status !== 'PROFIT_TP1') return;
-        var price = pMap[s.symbol];
-        if (!price) return;
-        changed = true;
-        s.livePrice = price;
-        s.updatedAtMs = Date.now();
-        var long = s.direction === 'LONG';
-        var move = long ? (price - s.entry) / s.entry * 100 : (s.entry - price) / s.entry * 100;
-        s.roi = +(move * (s.leverage || 10)).toFixed(2);
-        var tp1 = s.takeProfits && s.takeProfits[0];
-        var tp2 = s.takeProfits && s.takeProfits[1];
-        var slHit = long ? price <= s.stopLoss : price >= s.stopLoss;
-        var tp2Hit = tp2 && (long ? price >= tp2 : price <= tp2);
-        var tp1Hit = tp1 && (long ? price >= tp1 : price <= tp1);
-        var symDisp = s.symbol.replace(/USDT$/, '') + '/USDT.P';
-        if (tp2Hit) {
-          s.status = 'ALL_DONE';
-          milestoneChanged = true;
-          tgSendAll('🏆 ALL TARGETS DONE (PROFIT TRADE)\n\n' + symDisp + ' HIT TP 2\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n🏆 All Targets Done!', s.replyIds);
-        } else if (slHit) {
-          milestoneChanged = true;
-          if (s.tp1Hit || s.beMoved) {
-            s.status = 'CLOSED_BE';
-            tgSendAll(
-              s.tp1Hit
-                ? 'ℹ️ PROFIT TRADE CLOSED AT BREAKEVEN\n\n' + symDisp + ' hit TP1 earlier; returned to BE (' + fmt(price) + '). Coin unlocked.'
-                : '🛡️ BREAKEVEN SL HIT (RISK-FREE 0%)\n\n' + symDisp + ' returned to Entry Breakeven SL (' + fmt(price) + '). No loss! Coin unlocked.',
-              s.replyIds
-            );
-          } else {
-            s.status = 'LOSS';
-            tgSendAll('🛑 SL HIT (LOSS)\n\n' + symDisp + ' HIT SL\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nLOSS: ' + move.toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): ' + s.roi.toFixed(1) + '% ROI', s.replyIds);
-          }
-        } else if (tp1Hit && !s.tp1Hit) {
-          s.tp1Hit = true;
-          s.beMoved = true;
-          s.status = 'PROFIT_TP1';
-          s.stopLoss = s.entry;
-          milestoneChanged = true;
-          tgSendAll('🎯 TP HIT — PROFIT TRADE\n\n' + symDisp + ' HIT TP 1\nENTRY: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED (x' + s.leverage + '): +' + Math.abs(s.roi).toFixed(1) + '% ROI\n\n✅ Profit Trade locked! SL moved to Breakeven. TP 2 still running.', s.replyIds);
-        } else if (!s.beMoved && !s.tp1Hit && s.roi >= 15) {
-          s.beMoved = true;
-          s.stopLoss = s.entry;
-          milestoneChanged = true;
-          tgSendAll('🛡️ MOVE STOP LOSS TO BREAKEVEN (15%–20% PROFIT RULE)\n\n' + symDisp + ' (' + s.direction + ' · x' + (s.leverage || 10) + ')\nENTRY PRICE: ' + fmt(s.entry) + ' → NOW: ' + fmt(price) + '\nPROFIT: +' + Math.abs(move).toFixed(2) + '% · LEVERAGED ROI: +' + Math.abs(s.roi).toFixed(1) + '%\n\n✅ ACTION: Move Stop Loss to Entry Price (' + fmt(s.entry) + ') — Trade is now Risk-Free!', s.replyIds);
-        }
-      });
-      var watches = mergedPendingWatches();
-      if (changed) saveEntrySignals(list, milestoneChanged);
-      renderEntrySignals();
-      renderPreWatches(pMap);
-      if ($('entriesUpdated')) {
-        var runnerBadge = cloudRunnerActive
-          ? ' · ☁️ Cloud 24/7 ON'
-          : ' · ⚠️ Cloud Runner OFF (browser-only)';
-        $('entriesUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString() + runnerBadge;
-      }
+      applyLivePriceMap(pMap);
     }).catch(function () {}).then(function () { esPolling = false; });
   }
 
@@ -1226,9 +1346,6 @@
       var aiRule = s.aiLessons && s.aiLessons.focusRule
         ? ' · 🧠 AI Rule (' + (s.aiLessons.model || 'AI') + '): ' + s.aiLessons.focusRule
         : '';
-      if (s.aiLessons) {
-        try { localStorage.setItem('ictAiLessons', JSON.stringify(s.aiLessons)); } catch (e) {}
-      }
       $('learningLine').textContent = '🧠 Self-training: ' + (s.closedTrades || 0) +
         ' closed virtual trades · win rate ' + (s.winRate == null ? '-' : s.winRate + '%') +
         ' · avg ' + (s.avgR == null ? '-' : s.avgR + 'R') +
@@ -1311,7 +1428,6 @@
         focusRule: String(j.focusRule || (j.lessons && j.lessons[0]) || ''),
         model: model, trainedTrades: closed.length, trainedAt: new Date().toISOString()
       };
-      try { localStorage.setItem('ictAiLessons', JSON.stringify(aiLessons)); } catch (e) {}
       if (db) {
         db.collection('learningStats').doc('latest').set({ aiLessons: aiLessons }, { merge: true }).catch(function () {});
       }
@@ -1327,8 +1443,7 @@
     $('tgList').innerHTML = tgGroups.length ? tgGroups.map(function (g, i) {
       return '<li><b>' + esc(g.name || g.chatId) + '</b> <span class="muted">' + esc(g.chatId) +
         ' · signals ' + (g.signals === false ? 'off' : 'on') +
-        ' · updates ' + (g.updates === false ? 'off' : 'on') +
-        ' · news ' + (g.news === false ? 'off' : 'on') + '</span> ' +
+        ' · updates ' + (g.updates === false ? 'off' : 'on') + '</span> ' +
         '<button class="btn" data-tg-test="' + i + '">Send test</button> ' +
         '<button class="btn" data-tg-del="' + i + '">Remove</button></li>';
     }).join('') : '<li class="muted">No Telegram group added yet. Add your group/channel above.</li>';
@@ -1349,7 +1464,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               chat_id: g.chatId,
-              text: '✅ ICT Signal Bot connected to "' + (g.name || g.chatId) + '". Signals, TP/SL updates and news alerts will arrive here.'
+              text: '✅ ICT Signal Bot connected to "' + (g.name || g.chatId) + '". Entry signals and TP/SL updates will arrive here.'
             })
           }).then(function (r) { return r.json(); }).then(function (j) {
             if (!j.ok) throw new Error(j.description || 'Telegram API error');
@@ -1373,7 +1488,6 @@
   }
 
   function saveGroups(msg) {
-    try { localStorage.setItem('ictTgGroups', JSON.stringify(tgGroups)); } catch (e) {}
     if (!db) { setStatus('tgStatus', 'Firebase not connected.', 'err'); return; }
     setStatus('tgStatus', 'Saving…');
     db.collection('settings').doc('telegram').set({ groups: tgGroups }).then(function () {
@@ -1403,7 +1517,7 @@
     tgGroups.push({
       name: $('tgName').value.trim() || chatId, chatId: chatId, enabled: true,
       signals: $('tgSignals').checked, updates: $('tgUpdates').checked,
-      news: $('tgNews').checked, testRequested: true
+      news: false, testRequested: true
     });
     $('tgName').value = ''; $('tgChatId').value = '';
     saveGroups('Group added. A test message arrives on the next runner cycle.');
@@ -1435,16 +1549,7 @@
   bindToggle('aiKeyToggle', 'aiKey');
   bindToggle('tgTokenToggle', 'tgToken');
 
-  function aiSettings() {
-    try { return JSON.parse(localStorage.getItem('ictAiSettings') || '{}'); } catch (e) { return {}; }
-  }
-  (function restoreAi() {
-    var s = aiSettings();
-    if (s.provider) $('aiProvider').value = s.provider;
-    if (s.baseURL) $('aiBaseUrl').value = s.baseURL;
-    if (s.models || s.model) populateModels(s.models || [], s.model);
-    if (s.model) $('aiStatus').textContent = 'Saved model: ' + s.model + ' (' + s.provider + ').';
-  })();
+  function aiSettings() { return {}; }
 
   $('aiJsonBtn').addEventListener('click', function () {
     var raw = $('aiJsonImport').value.trim();
@@ -1538,7 +1643,6 @@
     }
     setStatus('aiStatus', 'Saving to Firebase…');
     Promise.all(writes).then(function () {
-      localStorage.setItem('ictAiSettings', JSON.stringify(s));
       $('sumAiModel').textContent = '✅ ' + s.provider + ' / ' + s.model;
       if (key) $('sumAiKey').textContent = '✅ Saved (••••' + key.slice(-4) + ')';
       setStatus('aiStatus', '✅ Saved: ' + s.provider + ' / ' + s.model +
@@ -1878,37 +1982,7 @@
         return '<li>' + icon + '[' + esc(n.impactLevel) + '] ' + esc(n.title) +
           ' <span class="muted">— ' + esc(n.source) + '</span></li>';
       }).join('');
-      var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
-      if (!token || !tgGroups || !tgGroups.length) return;
-      var sentNews = fsDedupe.sentNews || {};
-      var sentCount = 0;
-      relevant.forEach(function (n) {
-        if (sentNews[n.id]) return;
-        if (n.impactLevel !== 'High' && sentCount >= 1) return;
-        sentNews[n.id] = 1;
-        sentCount++;
-        var icon = n.impactLevel === 'High' ? '🔴' : (n.impactLevel === 'Medium' ? '🟡' : '🟢');
-        var nextTime = n.delayMinutes > 0
-          ? ' (Next Entry: ' + new Date(Date.now() + n.delayMinutes * 60000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Colombo', hour: '2-digit', minute: '2-digit', hour12: false }) + ' SL)'
-          : '';
-        var msg = [
-          '📰✨ CRYPTO NEWS ALERT ✨📰', '',
-          '📌 Headline : ' + n.title,
-          '📝 NEWS SHORTLY : ' + n.simpleDesc,
-          '⚡ Impact : ' + icon + ' ' + n.impactLevel,
-          '⏳ Signal Delay Time : ' + (n.delayMinutes > 0 ? n.delayMinutes + ' min' + nextTime : 'No delay'), '',
-          '🔗 LINK : ' + (n.link || n.source || '-')
-        ].join('\n');
-        tgGroups.forEach(function (g) {
-          if (g.enabled === false || g.news === false || !g.chatId) return;
-          fetch('https://api.telegram.org/bot' + encodeURIComponent(token) + '/sendMessage', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: g.chatId, text: msg, disable_web_page_preview: true })
-          }).catch(function () {});
-        });
-      });
-      fsDedupe.sentNews = sentNews;
-      saveDedupeCloud();
+      // Fundamental news stays active in dashboard & AI risk-filter; Telegram news alerts disabled.
     }).catch(function () {});
   }
 
@@ -2080,7 +2154,7 @@
         ops.push(db.collection('learningStats').doc('latest').set({ aiLessons: localAiLessons }, { merge: true }).catch(function () {}));
       }
       return Promise.all(ops).then(function () {
-        ['ictEntrySignals', 'ictPreWatches', 'ictJournal', 'ictSeen', 'ictSentTg', 'ictSentNews', 'ictAiLessons'].forEach(function (k) {
+        ['ictEntrySignals', 'ictPreWatches', 'ictJournal', 'ictSeen', 'ictSentTg', 'ictSentNews', 'ictAiLessons', 'ictTgGroups', 'ictAiSettings'].forEach(function (k) {
           try { localStorage.removeItem(k); } catch (e) {}
         });
         if (migratedCount > 0 && $('esSyncState')) {
@@ -2169,11 +2243,12 @@
     scanWatchlist();
     pollLiveNews();
     pollEntrySignals();
+    connectEntryLiveStream();
     tickCountdown();
     setInterval(scan, 60000);
     setInterval(scanWatchlist, 60000);
     setInterval(pollLiveNews, 120000);
-    setInterval(pollEntrySignals, 3000);
+    setInterval(pollEntrySignals, 5000);
   }
 
   function doLogin() {

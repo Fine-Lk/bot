@@ -132,45 +132,38 @@ async function runOnce(env, kv) {
   const aiConfig = ai.configFromSettings(
     await store.loadAiConfig().catch(() => null)) || ai.configFromEnv(env);
   const slDay = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
-  if (state.lastScheduleDay !== slDay) {
-    state.lastScheduleDay = slDay;
-    await telegram.broadcast(destinations, 'update',
-      telegram.dailyScheduleMessage(now), token);
-    say('Daily auto-trading time table sent to Telegram for ' + slDay);
-  }
 
-  // 1) News auto-capture + AI analysis (ONLY relevant to active signals or High/Medium macro).
+  // 1) News auto-capture + AI analysis (every 15 min to save subrequests; Telegram news alerts disabled).
   const activeSyms = [
     ...state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').map(t => t.symbol),
     ...(state.pendingPreAlerts || []).map(w => w.symbol)
   ];
   let headlines = [];
-  try {
-    headlines = await news.fetchNews(180);
-    let sentThisCycle = 0;
-    for (const item of headlines) {
-      if (state.seenNews.includes(item.id)) continue;
-      state.seenNews.push(item.id);
-      if (!news.isRelevantNews(item, activeSyms)) continue;
-      if (aiConfig) {
-        const aiNews = await ai.summarizeNews(item, aiConfig);
-        if (aiNews) Object.assign(item, aiNews);
-      }
-      await store.saveNews(item).catch(() => {});
-      if (item.impactLevel === 'High' || item.impactLevel === 'Medium') {
-        const delay = item.delayMinutes || (item.impactLevel === 'High' ? 30 : 10);
-        if (item.impactLevel === 'High') {
-          state.newsPauseUntil = new Date(now.getTime() + delay * 60000).toISOString();
+  const lastNewsAtMs = state.lastNewsAt ? new Date(state.lastNewsAt).getTime() : 0;
+  if (now.getTime() - lastNewsAtMs >= 15 * 60 * 1000) {
+    try {
+      state.lastNewsAt = now.toISOString();
+      headlines = await news.fetchNews(180);
+      for (const item of headlines) {
+        if (state.seenNews.includes(item.id)) continue;
+        state.seenNews.push(item.id);
+        if (!news.isRelevantNews(item, activeSyms)) continue;
+        if (aiConfig) {
+          const aiNews = await ai.summarizeNews(item, aiConfig);
+          if (aiNews) Object.assign(item, aiNews);
         }
-        if (item.impactLevel === 'High' || sentThisCycle < 1) {
-          sentThisCycle++;
-          await telegram.broadcast(destinations, 'news', telegram.newsMessage(item, now), token);
-          say(item.impactLevel.toUpperCase() + ' NEWS sent (' + delay + 'm delay): ' + item.title);
+        await store.saveNews(item).catch(() => {});
+        if (item.impactLevel === 'High' || item.impactLevel === 'Medium') {
+          const delay = item.delayMinutes || (item.impactLevel === 'High' ? 30 : 10);
+          if (item.impactLevel === 'High') {
+            state.newsPauseUntil = new Date(now.getTime() + delay * 60000).toISOString();
+          }
+          say(item.impactLevel.toUpperCase() + ' NEWS captured (Telegram muted): ' + item.title);
         }
       }
-    }
-    state.seenNews = state.seenNews.slice(-300);
-  } catch (e) { say('News capture failed: ' + e.message); }
+      state.seenNews = state.seenNews.slice(-300);
+    } catch (e) { say('News capture failed: ' + e.message); }
+  }
   const newsPaused = state.newsPauseUntil && now < new Date(state.newsPauseUntil);
 
   // 2) Follow virtual trades: TP1 -> breakeven update, TP2/SL -> close.
@@ -319,23 +312,57 @@ async function runOnce(env, kv) {
       source: c.source || 'cryptobubbles'
     }));
     state.bubbleUpdatedAt = now.toISOString();
-    say('Scanning ' + universe.length + ' CryptoBubbles USDT.P perpetuals (SCALP 5m/15m + DAY TRADE 15m/1h), threshold ' +
-      adaptation.threshold + ', open trades ' + openCount + ', daily ' + dailyCount + '/' + maxDaily);
-    const btcCache = {};
-    for (const m of modes) {
-      btcCache[m.entryTf] = await market.klines('BTCUSDT', m.entryTf, 200).catch(() => null);
+    const isCf = env.CF_WORKER === '1' || (typeof caches !== 'undefined' && typeof process === 'undefined');
+    const batchSize = +(env.SCAN_BATCH_SIZE || (isCf ? 8 : universe.length));
+    const startIdx = universe.length ? ((state.scanCursor || 0) % universe.length) : 0;
+    const batch = [];
+    for (let i = 0; i < Math.min(batchSize, universe.length); i++) {
+      batch.push(universe[(startIdx + i) % universe.length]);
     }
+    state.scanCursor = universe.length ? ((startIdx + batch.length) % universe.length) : 0;
+    say('Scanning ' + batch.length + '/' + universe.length + ' CryptoBubbles USDT.P perpetuals (SCALP 5m/15m + DAY TRADE 15m/1h), threshold ' +
+      adaptation.threshold + ', open trades ' + openCount + ', daily ' + dailyCount + '/' + maxDaily);
+    const btcCache = {
+      '5m': await market.klines('BTCUSDT', '5m', 200).catch(() => null),
+      '15m': await market.klines('BTCUSDT', '15m', 200).catch(() => null)
+    };
     const pickedCoins = new Set();
     const preAlerts = [];
-    for (const coin of universe) {
+    let deepChecks = 0;
+    for (const coin of batch) {
       if (tracker.hasOpenTrade(state.trades, coin.symbol)) continue; // one per coin
       try {
-        const [c1d, c1h, c30, c15, c5, c1] = await Promise.all([
+        // Stage 1: fast 5m + 15m scan (2 subrequests/coin) to respect Cloudflare 50-subrequest limit
+        const [c15, c5] = await Promise.all([
+          market.klines(coin.symbol, '15m', 200),
+          market.klines(coin.symbol, '5m', 200)
+        ]);
+        const prelim = analyze({
+          symbol: coin.symbol, candles: c5, htfCandles: c15,
+          correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCache['5m'], now
+        });
+        const prelimDay = analyze({
+          symbol: coin.symbol, candles: c15, htfCandles: c15,
+          correlatedCandles: coin.symbol === 'BTCUSDT' ? null : btcCache['15m'], now
+        });
+        const prelimScore = Math.max(prelim.score || 0, prelimDay.score || 0);
+        if (prelimScore < 55 || (isCf && deepChecks >= 2)) {
+          if ((prelim.status === 'SIGNAL' || prelim.status === 'SETUP_FORMING') &&
+              prelim.score >= adaptation.threshold && !pickedCoins.has(coin.symbol)) {
+            prelim.tradeType = 'SCALP';
+            prelim._candles = c5;
+            pickedCoins.add(coin.symbol);
+            if (prelim.status === 'SETUP_FORMING') preAlerts.push(prelim);
+            else candidates.push(prelim);
+          }
+          continue;
+        }
+        // Stage 2: full MTF (1d, 1h, 30m, 1m) + PDH/PDL confirmation for promising setups
+        deepChecks++;
+        const [c1d, c1h, c30, c1] = await Promise.all([
           market.klines(coin.symbol, '1d', 30),
           market.klines(coin.symbol, '1h', 200),
           market.klines(coin.symbol, '30m', 200),
-          market.klines(coin.symbol, '15m', 200),
-          market.klines(coin.symbol, '5m', 200),
           market.klines(coin.symbol, '1m', 120)
         ]);
         const tfMap = { '1d': c1d, '1h': c1h, '30m': c30, '15m': c15, '5m': c5, '1m': c1 };
@@ -407,16 +434,20 @@ async function runOnce(env, kv) {
   }
 
   state.trades = state.trades.slice(-300);
-  const storage = await store.measureStorage().catch(() => null);
-  if (storage) {
-    await store.saveStorage(storage).catch(() => {});
-    if (storage.remainingMB < 100) {
-      const lastAlert = state.lastStorageAlertAt ? new Date(state.lastStorageAlertAt).getTime() : 0;
-      if (now.getTime() - lastAlert >= 6 * 3600 * 1000) {
-        state.lastStorageAlertAt = now.toISOString();
-        await telegram.broadcast(destinations, 'update',
-          telegram.storageAlertMessage(storage), token);
-        say('LOW STORAGE ALERT sent to Telegram: ' + storage.remainingMB.toFixed(2) + ' MB remaining');
+  const lastStorageAtMs = state.lastStorageAt ? new Date(state.lastStorageAt).getTime() : 0;
+  if (now.getTime() - lastStorageAtMs >= 60 * 60 * 1000) {
+    state.lastStorageAt = now.toISOString();
+    const storage = await store.measureStorage().catch(() => null);
+    if (storage) {
+      await store.saveStorage(storage).catch(() => {});
+      if (storage.remainingMB < 100) {
+        const lastAlert = state.lastStorageAlertAt ? new Date(state.lastStorageAlertAt).getTime() : 0;
+        if (now.getTime() - lastAlert >= 6 * 3600 * 1000) {
+          state.lastStorageAlertAt = now.toISOString();
+          await telegram.broadcast(destinations, 'update',
+            telegram.storageAlertMessage(storage), token);
+          say('LOW STORAGE ALERT sent to Telegram: ' + storage.remainingMB.toFixed(2) + ' MB remaining');
+        }
       }
     }
   }

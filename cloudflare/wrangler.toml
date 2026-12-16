@@ -1,0 +1,14 @@
+name = "ict-signal-bot-worker"
+main = "worker.js"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+INTERVAL = "5m"
+UNIVERSE_LIMIT = "40"
+SCORE_THRESHOLD = "75"
+MAX_OPEN_TRADES = "6"
+MAX_DAILY_SIGNALS = "6"

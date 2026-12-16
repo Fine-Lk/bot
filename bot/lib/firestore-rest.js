@@ -106,6 +106,9 @@ class FirestoreRest {
   async setDoc(collection, id, obj) {
     await this.req('PATCH', '/' + collection + '/' + encodeURIComponent(id), encodeDoc(obj));
   }
+  async deleteDoc(collection, id) {
+    await this.req('DELETE', '/' + collection + '/' + encodeURIComponent(id));
+  }
   async addDoc(collection, obj) {
     await this.req('POST', '/' + collection, encodeDoc(obj));
   }

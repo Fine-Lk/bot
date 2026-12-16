@@ -59,6 +59,26 @@ function firestoreStore(env) {
       } catch (e) { return null; }
     },
     async saveSignal(doc) { await db.addDoc('signals', doc); },
+    async loadEntrySignals() {
+      try {
+        const docs = await db.listDocs('entrySignals', 300);
+        return docs.map(decodeDoc).filter(Boolean);
+      } catch (e) { return []; }
+    },
+    async saveEntrySignal(item) {
+      if (!item || !item.id) return;
+      await db.setDoc('entrySignals', item.id, item);
+    },
+    async loadPreWatches() {
+      try {
+        const docs = await db.listDocs('preWatches', 100);
+        return docs.map(decodeDoc).filter(Boolean);
+      } catch (e) { return []; }
+    },
+    async deletePreWatch(id) {
+      if (!id) return;
+      await db.deleteDoc('preWatches', id).catch(() => {});
+    },
     async saveNews(item) {
       await db.setDoc('news', item.id.replace(/\//g, '_').slice(0, 200), item);
     },
@@ -128,6 +148,10 @@ function localStore(env) {
       } catch (e) { return null; }
     },
     async saveSignal() {},
+    async loadEntrySignals() { return []; },
+    async saveEntrySignal() {},
+    async loadPreWatches() { return []; },
+    async deletePreWatch() {},
     async saveNews() {},
     async saveLearning() {},
     async measureStorage() { return null; },
@@ -157,6 +181,10 @@ function kvStore(env, kv) {
     },
     async loadTelegramToken() { return kv.get('telegramToken'); },
     async saveSignal() {},
+    async loadEntrySignals() { return []; },
+    async saveEntrySignal() {},
+    async loadPreWatches() { return []; },
+    async deletePreWatch() {},
     async saveNews() {},
     async saveLearning(s) { await kv.put('learningStats', JSON.stringify(s)); },
     async measureStorage() { return null; },

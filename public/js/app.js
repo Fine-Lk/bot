@@ -557,6 +557,7 @@
         if (pending === 0 && onDone) onDone(msgIds);
       });
     });
+    if (pending === 0 && onDone) onDone(msgIds);
   }
 
   var lastEntryCloudPush = 0;
@@ -600,8 +601,17 @@
   }
 
   var lastCloudTrades = [];
+  var enteringSymbols = {};
+  var cloudRunnerActive = false;
+  var lastRunnerAtMs = 0;
   function slDateStr(d) {
     return new Date(d || Date.now()).toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
+  }
+  function calcLiveRoi(s, price) {
+    if (!s || !s.entry || !price) return 0;
+    var long = s.direction === 'LONG';
+    var move = long ? (price - s.entry) / s.entry * 100 : (s.entry - price) / s.entry * 100;
+    return +(move * (s.leverage || 10)).toFixed(2);
   }
   function mergedEntrySignals(cloudTrades) {
     if (cloudTrades) lastCloudTrades = cloudTrades;
@@ -613,20 +623,34 @@
         : (t.result === 'LOSS_SL' ? 'LOSS'
         : (t.result === 'WIN_TP1_BE' ? 'CLOSED_BE'
         : (t.tp1Hit ? 'PROFIT_TP1' : 'RUNNING')));
+      var lp = t.livePrice || t.entry;
       var mapped = {
         id: t.id, symbol: t.symbol, direction: t.direction, leverage: t.leverage || 10,
-        entry: t.entry, livePrice: t.entry, stopLoss: t.beMoved || t.tp1Hit ? t.entry : (t.originalStopLoss || t.stopLoss),
+        entry: t.entry, livePrice: lp, stopLoss: t.beMoved || t.tp1Hit ? t.entry : (t.originalStopLoss || t.stopLoss),
         takeProfits: t.takeProfits || [], tp1Hit: !!t.tp1Hit, beMoved: !!t.beMoved, status: st,
-        roi: t.leveragedPnlPercent != null ? t.leveragedPnlPercent : 0,
-        tradeType: t.tradeType || 'SCALP', openedAt: t.openedAt
+        roi: t.leveragedPnlPercent != null ? t.leveragedPnlPercent : calcLiveRoi(t, lp),
+        tradeType: t.tradeType || 'SCALP', openedAt: t.openedAt, updatedAtMs: t.updatedAtMs || 0
       };
       byId[t.id] = pickFresherEntry(byId[t.id], mapped);
     });
-    return Object.keys(byId).map(function (k) { return byId[k]; })
-      .sort(function (a, b) { return new Date(b.openedAt || 0) - new Date(a.openedAt || 0); });
+    // Enforce max 1 active (RUNNING / PROFIT_TP1) row per coin symbol
+    var activeBySym = {};
+    var list = [];
+    Object.keys(byId).forEach(function (k) {
+      var item = byId[k];
+      if (!item) return;
+      if (item.status === 'RUNNING' || item.status === 'PROFIT_TP1') {
+        activeBySym[item.symbol] = pickFresherEntry(activeBySym[item.symbol], item);
+      } else {
+        list.push(item);
+      }
+    });
+    Object.keys(activeBySym).forEach(function (sym) { list.push(activeBySym[sym]); });
+    return list.sort(function (a, b) { return new Date(b.openedAt || 0) - new Date(a.openedAt || 0); });
   }
 
   function canEnterNewTrade(symbol) {
+    if (enteringSymbols[symbol]) return false;
     var all = mergedEntrySignals();
     var today = slDateStr();
     var running = all.filter(function (s) { return s.status === 'RUNNING' || s.status === 'PROFIT_TP1'; });
@@ -730,7 +754,7 @@
   var esPolling = false;
   function pollEntrySignals() {
     if (esPolling) return;
-    var list = loadEntrySignals();
+    var list = mergedEntrySignals();
     var active = list.filter(function (s) { return s.status === 'RUNNING' || s.status === 'PROFIT_TP1'; });
     var watches = mergedPendingWatches();
     if (!active.length && !watches.length) { renderEntrySignals(); return; }
@@ -803,15 +827,37 @@
       if (changed) saveEntrySignals(list, milestoneChanged);
       renderEntrySignals();
       renderPreWatches(pMap);
-      if ($('entriesUpdated')) $('entriesUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      if ($('entriesUpdated')) {
+        var runnerBadge = cloudRunnerActive
+          ? ' · ☁️ Cloud 24/7 ON'
+          : ' · ⚠️ Cloud Runner OFF (browser-only)';
+        $('entriesUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString() + runnerBadge;
+      }
     }).catch(function () {}).then(function () { esPolling = false; });
   }
 
   function sendSignal2Step(r, replyMap, candles) {
     if (!canEnterNewTrade(r.symbol)) return;
-    var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
-    if (!token || !tgGroups || !tgGroups.length) return;
+    enteringSymbols[r.symbol] = true;
     var lev = r.leverage || 10;
+    var newEntry = {
+      id: r.symbol + '-' + Date.now(), symbol: r.symbol, direction: r.direction,
+      leverage: lev, entry: r.entry, livePrice: r.price || r.entry,
+      stopLoss: r.stopLoss, originalStopLoss: r.stopLoss, takeProfits: r.takeProfits,
+      tp1Hit: false, beMoved: false, status: 'RUNNING', roi: 0,
+      tradeType: r.tradeType || 'SCALP',
+      replyIds: replyMap || {},
+      openedAt: new Date().toISOString(), updatedAtMs: Date.now()
+    };
+    var entries = loadEntrySignals();
+    entries.push(newEntry);
+    saveEntrySignals(entries, true, [newEntry]);
+    renderEntrySignals();
+    var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
+    if (!token || !tgGroups || !tgGroups.length) {
+      delete enteringSymbols[r.symbol];
+      return;
+    }
     var slMove = r.entry ? Math.abs(r.entry - r.stopLoss) / r.entry * 100 : 0;
     var tp1Move = r.entry && r.takeProfits[0] ? Math.abs(r.takeProfits[0] - r.entry) / r.entry * 100 : 0;
     var tp2Move = r.entry && r.takeProfits[1] ? Math.abs(r.takeProfits[1] - r.entry) / r.entry * 100 : 0;
@@ -832,18 +878,11 @@
     tgSendAll('🚨 SIGNAL INCOMING ...', replyMap, function () {
       // Step 2: Send Clean Signal Details text (no image) & store message_id for TP/SL reply
       tgSendAll(caption, replyMap, function (msgIds) {
-        var entries = loadEntrySignals();
-        var newEntry = {
-          id: r.symbol + '-' + Date.now(), symbol: r.symbol, direction: r.direction,
-          leverage: lev, entry: r.entry, livePrice: r.price || r.entry,
-          stopLoss: r.stopLoss, takeProfits: r.takeProfits, tp1Hit: false, beMoved: false,
-          status: 'RUNNING', roi: 0, tradeType: r.tradeType || 'SCALP',
-          replyIds: Object.keys(msgIds).length ? msgIds : replyMap,
-          openedAt: new Date().toISOString(), updatedAtMs: Date.now()
-        };
-        entries.push(newEntry);
-        saveEntrySignals(entries, true, [newEntry]);
-        renderEntrySignals();
+        if (msgIds && Object.keys(msgIds).length) {
+          newEntry.replyIds = msgIds;
+          saveEntrySignals(loadEntrySignals(), true, [newEntry]);
+        }
+        delete enteringSymbols[r.symbol];
       });
     });
   }
@@ -880,6 +919,7 @@
   }
 
   function sendLiveTelegram(r) {
+    if (cloudRunnerActive) return;
     if (!canEnterNewTrade(r.symbol)) return;
     var token = ($('tgToken') && $('tgToken').value.trim()) || lastTgTokenMem;
     if (!token || !tgGroups || !tgGroups.length) return;
@@ -1140,6 +1180,12 @@
     db.collection('botState').doc('main').get().then(function (doc) {
       if (doc.exists && Array.isArray(doc.data().bubbleCoins)) {
         cloudBubbleCoins = doc.data().bubbleCoins;
+      }
+      if (doc.exists && doc.data().lastRunnerAt) {
+        lastRunnerAtMs = new Date(doc.data().lastRunnerAt).getTime() || 0;
+        cloudRunnerActive = (Date.now() - lastRunnerAtMs) < 12 * 60 * 1000;
+      } else {
+        cloudRunnerActive = false;
       }
       fsCloudPreAlerts = doc.exists && Array.isArray(doc.data().pendingPreAlerts) ? doc.data().pendingPreAlerts : [];
       var trades = doc.exists ? (doc.data().trades || []) : [];

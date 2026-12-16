@@ -26,7 +26,95 @@ async function runOnce(env, kv) {
   const now = new Date();
   const store = createStore(env, kv);
   const state = await store.loadState();
+  state.lastRunnerAt = now.toISOString();
+  state.lastRunnerKind = store.kind;
   const destinations = await store.loadDestinations();
+
+  // Sync active browser-created entrySignals & preWatches into backend state so
+  // the cloud runner follows them up even after the user closes the site/PC.
+  const cloudEntrySignals = await store.loadEntrySignals().catch(() => []);
+  for (const es of cloudEntrySignals) {
+    if (!es || !es.id || !es.symbol) continue;
+    if (es.status !== 'RUNNING' && es.status !== 'PROFIT_TP1') continue;
+    if (state.trades.some(t => t.id === es.id) || tracker.hasOpenTrade(state.trades, es.symbol)) continue;
+    state.trades.push({
+      id: es.id,
+      symbol: es.symbol,
+      direction: es.direction,
+      status: 'OPEN',
+      entry: es.entry,
+      entryZone: es.entryZone || { low: es.entry, high: es.entry },
+      stopLoss: es.stopLoss,
+      originalStopLoss: es.originalStopLoss || es.stopLoss,
+      takeProfits: es.takeProfits || [],
+      leverage: es.leverage || 10,
+      score: es.score || 75,
+      grade: es.grade || 'A',
+      killZone: es.killZone || [],
+      manipulation: es.manipulation || null,
+      tp1Hit: !!es.tp1Hit,
+      beMoved: !!es.beMoved,
+      tradeType: es.tradeType || 'SCALP',
+      livePrice: es.livePrice || es.entry,
+      replyIds: es.replyIds || {},
+      openedAt: es.openedAt || now.toISOString(),
+      updatedAtMs: es.updatedAtMs || now.getTime(),
+      expiresAt: new Date(now.getTime() + 2 * 3600 * 1000).toISOString(),
+      closedAt: null,
+      result: null,
+      rMultiple: null,
+      pnlPercent: 0,
+      leveragedPnlPercent: es.roi || 0
+    });
+  }
+  const cloudPreWatches = await store.loadPreWatches().catch(() => []);
+  state.pendingPreAlerts = state.pendingPreAlerts || [];
+  for (const pw of cloudPreWatches) {
+    if (!pw || !pw.symbol) continue;
+    if (state.pendingPreAlerts.some(w => w.symbol === pw.symbol)) continue;
+    state.pendingPreAlerts.push({
+      id: pw.id || pw.symbol,
+      symbol: pw.symbol,
+      direction: pw.direction,
+      tradeType: pw.tradeType || 'SCALP',
+      entry: pw.entry,
+      entryZone: pw.entryZone,
+      stopLoss: pw.stopLoss,
+      takeProfits: pw.takeProfits || [],
+      rr: pw.rr || 2,
+      leverage: pw.leverage || 10,
+      score: pw.score || 75,
+      grade: pw.grade || 'A',
+      replyIds: pw.replyIds || {},
+      createdAt: pw.createdAt ? new Date(pw.createdAt).toISOString() : now.toISOString()
+    });
+  }
+
+  function toEntrySignalDoc(t) {
+    const st = t.result === 'WIN_TP2' ? 'ALL_DONE'
+      : (t.result === 'LOSS_SL' ? 'LOSS'
+      : (t.result === 'WIN_TP1_BE' ? 'CLOSED_BE'
+      : (t.tp1Hit ? 'PROFIT_TP1' : 'RUNNING')));
+    return {
+      id: t.id,
+      symbol: t.symbol,
+      direction: t.direction,
+      leverage: t.leverage || 10,
+      entry: t.entry,
+      livePrice: t.livePrice || t.entry,
+      stopLoss: t.beMoved || t.tp1Hit ? t.entry : (t.originalStopLoss || t.stopLoss),
+      originalStopLoss: t.originalStopLoss || t.stopLoss,
+      takeProfits: t.takeProfits || [],
+      tp1Hit: !!t.tp1Hit,
+      beMoved: !!t.beMoved,
+      status: st,
+      roi: t.leveragedPnlPercent != null ? t.leveragedPnlPercent : 0,
+      tradeType: t.tradeType || 'SCALP',
+      replyIds: t.replyIds || {},
+      openedAt: t.openedAt,
+      updatedAtMs: t.updatedAtMs || now.getTime()
+    };
+  }
   // Keys entered inside the website (Firestore settings) win over env.
   const token = (await store.loadTelegramToken().catch(() => null)) ||
     env.TELEGRAM_BOT_TOKEN;
@@ -90,6 +178,9 @@ async function runOnce(env, kv) {
     try {
       const price = await market.price(trade.symbol);
       const ev = tracker.advance(trade, price, now);
+      if (trade.status === 'OPEN' || (ev && trade.result !== 'EXPIRED' && trade.result !== 'INVALIDATED')) {
+        await store.saveEntrySignal(toEntrySignalDoc(trade)).catch(() => {});
+      }
       if (!ev) continue;
       if (ev.type === 'FILLED') {
         await telegram.broadcast(destinations, 'update',
@@ -167,16 +258,19 @@ async function runOnce(env, kv) {
       const ageMin = (now.getTime() - new Date(w.createdAt).getTime()) / 60000;
       const maxMin = w.tradeType === 'DAY TRADE' ? 180 : 60;
       if (hitTpBeforeEntry) {
+        await store.deletePreWatch(w.id || w.symbol).catch(() => {});
         await telegram.broadcast(destinations, 'signal',
           telegram.entryMissedMessage(w, price, 'TP1 hit before tapping Watch Zone — Entry Missing!'),
           token, w.replyIds);
         say('PRE-ALERT MISSED (TP1 hit): ' + w.symbol);
       } else if (hitSlBeforeEntry) {
+        await store.deletePreWatch(w.id || w.symbol).catch(() => {});
         await telegram.broadcast(destinations, 'signal',
           telegram.entryMissedMessage(w, price, 'SL / invalidation breached before entry — cancelled.'),
           token, w.replyIds);
         say('PRE-ALERT INVALIDATED: ' + w.symbol);
       } else if (inZone) {
+        await store.deletePreWatch(w.id || w.symbol).catch(() => {});
         const curOpen = state.trades.filter(t => t.status === 'OPEN' || t.status === 'PENDING').length;
         if (!newsPaused && curOpen < maxOpen && state.dailySignals.count < maxDaily && !tracker.hasOpenTrade(state.trades, w.symbol)) {
           const sigObj = { ...w, price, status: 'SIGNAL' };
@@ -185,9 +279,11 @@ async function runOnce(env, kv) {
           trade.replyIds = (sentSig && sentSig.messageIds && Object.keys(sentSig.messageIds).length) ? sentSig.messageIds : w.replyIds;
           state.trades.push(trade);
           state.dailySignals.count++;
+          await store.saveEntrySignal(toEntrySignalDoc(trade)).catch(() => {});
           say('PRE-ALERT TRIGGERED ENTRY: ' + w.symbol + ' ' + w.direction);
         }
       } else if (ageMin > maxMin) {
+        await store.deletePreWatch(w.id || w.symbol).catch(() => {});
         await telegram.broadcast(destinations, 'signal',
           telegram.entryMissedMessage(w, price, 'Watch window expired before tapping entry zone (Entry Missing).'),
           token, w.replyIds);
@@ -305,6 +401,7 @@ async function runOnce(env, kv) {
     state.trades.push(trade);
     state.dailySignals.count++;
     opened++;
+    await store.saveEntrySignal(toEntrySignalDoc(trade)).catch(() => {});
     say('SIGNAL ' + r.direction + ' ' + market.displaySymbol(r.symbol) +
       ' score ' + r.score + ' x' + r.leverage + ' -> virtual trade opened');
   }

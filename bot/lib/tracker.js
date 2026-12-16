@@ -23,13 +23,16 @@ function openTrade(result, now) {
     manipulation: result.manipulation ? result.manipulation.type : null,
     tp1Hit: false,
     beMoved: false,
+    tradeType: result.tradeType || 'SCALP',
+    livePrice: result.price || result.entry,
     openedAt: now.toISOString(),
+    updatedAtMs: now.getTime(),
     expiresAt: new Date(now.getTime() + 2 * 3600 * 1000).toISOString(),
     closedAt: null,
     result: null,      // WIN_TP2 | WIN_TP1_BE | LOSS_SL | EXPIRED | INVALIDATED
     rMultiple: null,
-    pnlPercent: null,
-    leveragedPnlPercent: null
+    pnlPercent: 0,
+    leveragedPnlPercent: 0
   };
 }
 
@@ -74,6 +77,9 @@ function advance(trade, price, now) {
   const tp2Hit = long ? price >= trade.takeProfits[1] : price <= trade.takeProfits[1];
   const tp1Hit = long ? price >= trade.takeProfits[0] : price <= trade.takeProfits[0];
   const stats = pnl(trade, price);
+  trade.livePrice = price;
+  trade.updatedAtMs = now.getTime();
+  Object.assign(trade, stats);
   if (tp2Hit) return close(trade, 'WIN_TP2', price, now);
   if (slHit) {
     return close(trade, (trade.tp1Hit || trade.beMoved) ? 'WIN_TP1_BE' : 'LOSS_SL', price, now);
